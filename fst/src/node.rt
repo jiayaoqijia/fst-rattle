@@ -1,0 +1,243 @@
+// Copyright 2026 The fst-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reading one node of format 3. Each function gives exactly what `specs/Format.antt` says the bytes stand for, and
+//! checks every offset first, so no buffer makes it read out of bounds.
+
+use std::marker::Model;
+
+/// The header of a node, as `specs.Header` describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct Node {
+    pub(crate) kind: u8,
+    pub(crate) addr: usize,
+    pub(crate) common: u8,
+    pub(crate) is_final: bool,
+    pub(crate) ntrans: usize,
+    pub(crate) skip: usize,
+    pub(crate) tsize: usize,
+    pub(crate) osize: usize,
+    pub(crate) end: usize,
+    pub(crate) final_out: u64,
+}
+
+impl Model for Node {
+    ghost Value = { specs.Header };
+    ghost Node = {
+        λ kind addr common is_final ntrans skip tsize osize end final_out.
+            record {
+                kind = kind; addr = addr; common = common; final = is_final; ntrans = ntrans; skip = skip;
+                tsize = tsize; osize = osize; end = end; final_out = final_out
+            }
+    };
+}
+
+/// The 63 common inputs, as in `specs.common_inputs`.
+const COMMON_INPUTS: [u8; 63] = [
+    116, 101, 47, 111, 97, 115, 114, 105, 112, 99, 110, 119, 46, 104, 108, 109, 45, 100, 117, 48, 49, 50, 103, 61, 58,
+    98, 102, 51, 121, 53, 38, 95, 52, 118, 57, 54, 55, 56, 107, 37, 63, 120, 67, 68, 65, 83, 70, 73, 66, 69, 106, 80,
+    84, 122, 82, 78, 77, 43, 76, 79, 113, 72, 71,
+];
+
+/// The common input with index `c`.
+fn common_input(c: u8) -> u8
+    requires { 1 ≤ c }
+    requires { c < 64 }
+    ensures { result ≡ specs.common_input c }
+{
+    COMMON_INPUTS[(c - 1) as usize]
+}
+
+/// The number in `n` bytes from `i` on, least significant first.
+pub(crate) fn unpack(bs: &[u8], i: usize, n: usize) -> u64
+    requires { n ≤ 8 }
+    requires { i + n ≤ length bs.now }
+    ensures { result ≡ specs.unpack bs.now i n }
+{
+    let mut v: u64 = 0;
+    let mut k = 0;
+    while k < n {
+        v = v + ((bs[i + k] as u64) << (8 * k));
+        k += 1;
+    }
+    v
+}
+
+/// Byte `i`.
+#[inline(always)]
+fn byte(bs: &[u8], i: usize) -> u8
+    requires { i < length bs.now }
+    ensures { result ≡ specs.at bs.now i }
+{
+    bs[i]
+}
+
+fn index_size(n: usize) -> usize
+    ensures { result ≡ specs.index_size n }
+{
+    if 32 < n { 256 } else { 0 }
+}
+
+/// The node whose state byte is at `a`.
+pub(crate) fn decode(bs: &[u8], a: usize) -> Option<Node>
+    ensures { result ≡ specs.decode bs.now a }
+    ensures fits { (h : _) → result ≡ Some h → specs.fits bs.now h }
+    ensures addr { (h : _) → result ≡ Some h → h.addr ≡ a }
+{
+    if a == 0 {
+        return Some(Node {
+            kind: 3, addr: 0, common: 0, is_final: true, ntrans: 0, skip: 0, tsize: 0, osize: 0, end: 0, final_out: 0,
+        });
+    }
+    if a >= bs.len() {
+        return None;
+    }
+    let v = byte(bs, a);
+    if v / 64 == 3 {
+        let c = v % 64;
+        let skip = if c == 0 { 1 } else { 0 };
+        if skip + 1 <= a {
+            Some(Node {
+                kind: 0, addr: a, common: c, is_final: false, ntrans: 1, skip, tsize: 0, osize: 0, end: a - skip,
+                final_out: 0,
+            })
+        } else {
+            None
+        }
+    } else if v / 64 == 2 {
+        let c = v % 64;
+        let skip = if c == 0 { 1 } else { 0 };
+        if skip + 1 > a {
+            return None;
+        }
+        let sizes = byte(bs, a - skip - 1) as usize;
+        let ts = sizes / 16;
+        let os = sizes % 16;
+        if 1 <= ts && ts <= 8 && os <= 8 && skip + 1 + ts + os <= a {
+            Some(Node {
+                kind: 1, addr: a, common: c, is_final: false, ntrans: 1, skip, tsize: ts, osize: os,
+                end: a - (skip + 1 + ts + os), final_out: 0,
+            })
+        } else {
+            None
+        }
+    } else {
+        let fin = v / 64 == 1;
+        let s = (v % 64) as usize;
+        let skip = if s == 0 { 1 } else { 0 };
+        if skip + 1 > a {
+            return None;
+        }
+        let n = if s == 0 {
+            let m = byte(bs, a - 1) as usize;
+            if m == 1 { 256 } else { m }
+        } else {
+            s
+        };
+        let sizes = byte(bs, a - skip - 1) as usize;
+        let ts = sizes / 16;
+        let os = sizes % 16;
+        if ts > 8 || os > 8 || (n != 0 && ts < 1) {
+            return None;
+        }
+        let need = skip + 1 + index_size(n) + n + n * ts + n * os + if fin { os } else { 0 };
+        if need > a {
+            return None;
+        }
+        let end = a - need;
+        let final_out = if fin && os != 0 { unpack(bs, end, os) } else { 0 };
+        Some(Node { kind: 2, addr: a, common: 0, is_final: fin, ntrans: n, skip, tsize: ts, osize: os, end, final_out })
+    }
+}
+
+/// The input of transition `i`.
+pub(crate) fn input(bs: &[u8], h: &Node, i: usize) -> u8
+    requires { specs.fits bs.now h.now }
+    requires { i < h.now.ntrans }
+    ensures { result ≡ specs.input bs.now h.now i }
+{
+    if h.kind < 2 {
+        if h.common == 0 { byte(bs, h.addr - 1) } else { common_input(h.common) }
+    } else {
+        byte(bs, h.addr - h.skip - 1 - index_size(h.ntrans) - i - 1)
+    }
+}
+
+/// The output of transition `i`.
+pub(crate) fn output(bs: &[u8], h: &Node, i: usize) -> u64
+    requires { specs.fits bs.now h.now }
+    requires { i < h.now.ntrans }
+    ensures { result ≡ specs.output bs.now h.now i }
+{
+    if h.osize == 0 {
+        0
+    } else if h.kind == 1 {
+        unpack(bs, h.end, h.osize)
+    } else {
+        unpack(bs, h.addr - h.skip - 1 - (index_size(h.ntrans) + h.ntrans + h.ntrans * h.tsize) - i * h.osize - h.osize, h.osize)
+    }
+}
+
+fn less(e: usize, d: u64) -> Option<usize>
+    ensures { result ≡ specs.less e d }
+{
+    if d == 0 {
+        Some(0)
+    } else if d <= e as u64 {
+        Some(e - d as usize)
+    } else {
+        None
+    }
+}
+
+/// The address that transition `i` leads to, if it lies below this node.
+pub(crate) fn target(bs: &[u8], h: &Node, i: usize) -> Option<usize>
+    requires { specs.fits bs.now h.now }
+    requires { i < h.now.ntrans }
+    ensures { result ≡ specs.target bs.now h.now i }
+{
+    if h.kind == 0 {
+        Some(h.end - 1)
+    } else if h.kind == 1 {
+        less(h.end, unpack(bs, h.end + h.osize, h.tsize))
+    } else {
+        less(h.end, unpack(bs, h.addr - h.skip - 1 - index_size(h.ntrans) - h.ntrans - i * h.tsize - h.tsize, h.tsize))
+    }
+}
+
+/// The first of `n` bytes from `start` on that is `b`, counted from `start`.
+fn scan(bs: &[u8], start: usize, n: usize, b: u8) -> Option<usize>
+    requires { start + n ≤ length bs.now }
+    ensures { result ≡ specs.scan bs.now start n b }
+    ensures below { (p : ℕ) → result ≡ Some p → p < n }
+{
+    let mut p = 0;
+    while p < n {
+        if byte(bs, start + p) == b {
+            return Some(p);
+        }
+        p += 1;
+    }
+    None
+}
+
+/// The transition for input `b`.
+pub(crate) fn find_input(bs: &[u8], h: &Node, b: u8) -> Option<usize>
+    requires { specs.fits bs.now h.now }
+    ensures { result ≡ specs.find_input bs.now h.now b }
+    ensures below { (i : ℕ) → result ≡ Some i → i < h.now.ntrans }
+{
+    if h.kind == 3 {
+        None
+    } else if h.kind < 2 {
+        if input(bs, h, 0) == b { Some(0) } else { None }
+    } else if 32 < h.ntrans {
+        let j = byte(bs, h.addr - h.skip - 1 - 256 + b as usize) as usize;
+        if j < h.ntrans { Some(j) } else { None }
+    } else {
+        match scan(bs, h.addr - h.skip - 1 - h.ntrans, h.ntrans, b) {
+            Some(p) => Some(h.ntrans - p - 1),
+            None => None,
+        }
+    }
+}

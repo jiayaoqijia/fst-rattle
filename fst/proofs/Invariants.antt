@@ -1,0 +1,202 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.crate.given use
+    stream-above-given, stream-back-given, stream-complete-given, stream-descend-given, build-copy_prefix-given,
+    build-add_prefix_trans-given, build-before-given, build-copy_bytes-given, build-impl-Builder-compile_from-given,
+    build-impl-Builder-new-given, build-impl-Builder-prefix_of-given, build-node_sizes-given, build-pack-given,
+    build-push_chain-given, build-row-given, build-same-given, build-same_bytes-given, build-write_addrs-given,
+    build-write_index-given, build-write_inputs-given, build-write_outs-given, impl-Map-get-given, node-scan-given,
+    node-unpack-given
+from Rattle.fst.specs.Building use
+    add_prefix_trans, before, before_at, chain, common_prefix, compile_from, delta, downto, fnv, freeze_from, hash_trans, index, pack,
+    prefix_of, same_trans, same_upto, sizes, tr
+from Rattle.fst.specs.Format use at, decode, fits, unpack
+from Rattle.fst.specs.Reading use get, walk
+from Rattle.fst.specs.Streams use back, best, complete, descend
+from native.List use take
+from RattleGenerated.Prelude use Some, None
+from native.List use length, replicate
+from std.Bool use cond
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub node-unpack {𝓁} : node-unpack-given {𝓁, _}
+node-unpack = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.v ≡ unpack now.bs.now now.i now.k) × (now.v < 256 ^ now.k);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub node-scan {𝓁} : node-scan-given {𝓁, _}
+node-scan = record {
+  loop-p = λ now. (now.p ≤ now.n) × ((q : ℕ) → q < now.p → (at now.bs.now (now.start + q) ≡ now.b) → ⊥);
+  loop-p-measure = λ now. now.n - now.p;
+}
+
+abbrev pub impl-Map-get {𝓁} : impl-Map-get-given {𝓁, _}
+impl-Map-get = record {
+  loop-b = λ now.
+    (now.bs.now ≡ now.self.now.bytes) × fits now.bs.now now.h ×
+    (walk now.bs.now now.h now.acc now.b-iterator ≡ get now.self.now.bytes now.self.now.root now.key.now);
+}
+
+-- ---- The builder
+
+abbrev pub build-pack {𝓁} : build-pack-given {𝓁, _}
+build-pack = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.w.old ≡ now.args.w.old ++ pack now.v now.k);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub build-node_sizes {𝓁} : build-node_sizes-given {𝓁, _}
+build-node_sizes = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now) × (now.tsz ≤ 8) × (now.osz ≤ 8)
+    × (record { ts = now.tsz; os = now.osz; any = now.any } ≡ sizes now.start now.fo now.ts.now now.k);
+  loop-k-measure = λ now. length now.ts - now.k;
+}
+
+abbrev pub build-write_outs {𝓁} : build-write_outs-given {𝓁, _}
+build-write_outs = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now)
+    × (now.w.old ≡ now.args.w.old ++ downto (λ k. pack (tr now.ts.now k).out now.os) now.k (length now.ts.now - now.k));
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub build-write_addrs {𝓁} : build-write_addrs-given {𝓁, _}
+build-write_addrs = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now)
+    × (now.w.old ≡ now.args.w.old
+         ++ downto (λ k. pack (delta now.start (tr now.ts.now k).addr) now.tsz) now.k (length now.ts.now - now.k));
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub build-write_inputs {𝓁} : build-write_inputs-given {𝓁, _}
+build-write_inputs = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now)
+    × (now.w.old ≡ now.args.w.old ++ downto (λ k. (tr now.ts.now k).inp ∷ []) now.k (length now.ts.now - now.k));
+  loop-k-measure = λ now. now.k;
+}
+
+abbrev pub build-write_index {𝓁} : build-write_index-given {𝓁, _}
+build-write_index = record {
+  loop-k = λ now. (now.k ≤ length now.ts.now) × (now.idx ≡ index now.ts.now now.k);
+  loop-k-measure = λ now. length now.ts - now.k;
+  loop-x = λ now. now.w.old ++ now.x-iterator ≡ now.args.w.old ++ index now.ts.now (length now.ts.now);
+}
+
+abbrev pub build-row {𝓁} : build-row-given {𝓁, _}
+build-row = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now)
+    × (now.h ≡ hash_trans (fnv (fnv 14695981039346656037 (cond now.args.fin 1 0)) now.fo) now.ts.now now.k);
+  loop-k-measure = λ now. length now.ts - now.k;
+}
+
+abbrev pub build-same {𝓁} : build-same-given {𝓁, _}
+build-same = record {
+  loop-k = λ now.
+    (now.k ≤ length now.ts.now) × fits now.bs.now now.h × (now.h.ntrans ≡ length now.ts.now)
+    × (now.ok ≡ same_trans now.bs.now now.h now.ts.now now.k);
+  loop-k-measure = λ now. length now.ts - now.k;
+}
+
+abbrev pub build-add_prefix_trans {𝓁} : build-add_prefix_trans-given {𝓁, _}
+build-add_prefix_trans = record {
+  loop-k = λ now.
+    (add_prefix_trans now.ts.old now.p now.k (now.hi - now.k) ≡ add_prefix_trans now.args.ts.old now.p now.lo (now.hi - now.lo));
+  loop-k-measure = λ now. now.hi - now.k;
+}
+
+abbrev pub build-push_chain {𝓁} : build-push_chain-given {𝓁, _}
+build-push_chain = record {
+  loop-b = λ now. chain now.frames.old now.s now.b-iterator ≡ chain now.args.frames.old now.s now.bs.now;
+}
+
+abbrev pub build-impl-Builder-new {𝓁} : build-impl-Builder-new-given {𝓁, _}
+build-impl-Builder-new = record {
+  loop-k = λ now. (now.k ≤ 20000) × (now.registry ≡ replicate now.k 1);
+  loop-k-measure = λ now. 20000 - now.k;
+}
+
+abbrev pub build-impl-Builder-compile_from {𝓁} : build-impl-Builder-compile_from-given {𝓁, _}
+build-impl-Builder-compile_from = record {
+  loop-i = λ now. compile_from (length now.self.old.frames) now.self.old now.i now.a ≡ freeze_from now.args.self.old now.i;
+  loop-i-measure = λ now. length now.self.frames;
+}
+
+abbrev pub build-impl-Builder-prefix_of {𝓁} : build-impl-Builder-prefix_of-given {𝓁, _}
+build-impl-Builder-prefix_of = record {
+  loop-self = λ now.
+    (now.i ≤ length now.key.now)
+    × (common_prefix (length now.key.now - now.i) now.self.old now.key.now now.i now.out
+         ≡ prefix_of now.args.self.old now.key.now now.args.v);
+  loop-self-measure = λ now. length now.key - now.i;
+}
+
+abbrev pub build-copy_bytes {𝓁} : build-copy_bytes-given {𝓁, _}
+build-copy_bytes = record {
+  loop-x = λ now. now.v ++ now.x-iterator ≡ now.a.now;
+}
+
+abbrev pub build-same_bytes {𝓁} : build-same_bytes-given {𝓁, _}
+build-same_bytes = record {
+  loop-k = λ now. (now.k ≤ length now.a.now) × (now.ok ≡ same_upto now.a.now now.b.now now.k);
+  loop-k-measure = λ now. length now.a - now.k;
+}
+
+abbrev pub build-before {𝓁} : build-before-given {𝓁, _}
+build-before = record {
+  loop-k = λ now. (now.k ≤ length now.a.now) × (before_at now.a.now now.b.now now.k (length now.a.now - now.k) ≡ before now.a.now now.b.now);
+  loop-k-measure = λ now. length now.a - now.k;
+}
+
+-- ---- The streams
+
+abbrev pub stream-above {𝓁} : stream-above-given {𝓁, _}
+stream-above = record {
+  loop-k = λ now.
+    (now.k ≤ now.h.now.ntrans) × (now.best ≡ best now.bs.now now.h.now (cond now.has (Some now.b) None) now.k)
+    × ((j : ℕ) → now.best ≡ Some j → j < now.k);
+  loop-k-measure = λ now. now.h.ntrans - now.k;
+}
+
+abbrev pub stream-complete {𝓁} : stream-complete-given {𝓁, _}
+stream-complete = record {
+  loop-fuel = λ now.
+    fits now.bs.now now.h
+    × (complete now.bs.now now.h now.acc now.key now.fuel ≡ complete now.bs.now now.args.h0 now.args.acc0 now.args.key0 (length now.bs.now + 1));
+  loop-fuel-measure = λ now. now.fuel;
+}
+
+abbrev pub stream-descend {𝓁} : stream-descend-given {𝓁, _}
+stream-descend = record {
+  walk = λ now.
+    fits now.bs.now now.h × (now.d ≤ length now.lo.now)
+    × (now.st ++ descend now.bs.now now.a now.h now.acc now.lo.now now.d (length now.lo.now - now.d)
+         ≡ descend now.bs.now now.root now.h0 0 now.lo.now 0 (length now.lo.now));
+  walk-measure = λ now. length now.lo - now.d;
+}
+
+abbrev pub stream-back {𝓁} : stream-back-given {𝓁, _}
+stream-back = record {
+  loop-n = λ now. (now.n ≤ length now.st.now) × (back now.bs.now now.lo.now now.st.now now.n ≡ back now.bs.now now.lo.now now.st.now (length now.st.now));
+  loop-n-measure = λ now. now.n;
+}
+
+abbrev pub build-copy_prefix {𝓁} : build-copy_prefix-given {𝓁, _}
+build-copy_prefix = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.k ≤ length now.a.now) × (now.v ≡ take now.k now.a.now);
+  loop-k-measure = λ now. now.n - now.k;
+}

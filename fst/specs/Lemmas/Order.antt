@@ -1,0 +1,27 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A stream gives each key within its bounds, and after the key that it gave before: the keys come in strictly
+-- increasing order, so none comes twice.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.fst.specs.Building use before
+from Rattle.fst.specs.Reading use Fst
+from Rattle.fst.specs.Streams use Cursor, after_lo, below_hi, next, seek
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- A pair that `next` gives is within the cursor's bounds, and the cursor then stands at its key, which it excludes.
+pub next_gives : (m : Fst) (c : Cursor) (r : List ℕ × ℕ) (c2 : Cursor) → next m c ≡ (some r, c2)
+  → (after_lo c r.0 ≡ true) × (below_hi c r.0 ≡ true) × (c2 ≡ record c { lo = r.0; lo_incl = false })
+next_gives m c r c2 e = grind_qf (e)
+
+-- Two pairs one after the other: the second key comes after the first.
+pub increasing : (m : Fst) (c : Cursor) (r : List ℕ × ℕ) (c2 : Cursor) (r2 : List ℕ × ℕ) (c3 : Cursor)
+  → next m c ≡ (some r, c2) → next m c2 ≡ (some r2, c3) → before r.0 r2.0 ≡ true
+increasing m c r c2 r2 c3 e1 e2 =
+  let one = next_gives m c r c2 e1 in
+  let two = next_gives m c2 r2 c3 e2 in
+  grind_qf (one.2, two.0)

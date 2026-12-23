@@ -1,0 +1,166 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Builds
+pub mod Nodes
+pub mod Steps
+pub mod StreamAnswers
+pub mod Streaming
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.fst.crate.needs use
+    impl-Map-get-loop-b-preserved-goal, impl-Map-get-returns-goal, impl-Map-get-returns-in-None-2-goal,
+    impl-Map-get-returns-in-None-3-goal, impl-Map-get-returns-in-None-4-goal, impl-Map-new-returns-goal,
+    impl-Map-new-returns-then-n-lt36-goal, impl-Map-new-returns-then-n-ne36-goal,
+    impl-Map-new-returns-then-version-ne3-goal, node-decode-returns-goal, node-decode-returns-then-a-eq0-goal,
+    node-decode-returns-then-a-len-goal, node-decode-returns-then-need-a-goal, node-decode-returns-then-skip-a-2-goal,
+    node-decode-returns-then-skip-a-goal, node-decode-returns-then-ts-lt1-goal,
+    node-byte-returns-goal, node-input-returns-goal, node-find_input-returns-goal, node-scan-returns-goal,
+    node-scan-returns-then-byte-b-goal, node-common_input-returns-goal, node-output-returns-goal, node-target-returns-goal, node-unpack-loop-k-init-goal, node-unpack-loop-k-preserved-goal
+from Rattle.fst.crate.proofs.Steps use
+    add_prefix-step, add_prefix-zero, before_at-step, before_at-zero, downto-step, downto-zero, hash-step, hash-zero,
+    index-step, index-zero, pack-step, pack-zero, same_trans-step, same_trans-zero, same_upto-step, same_upto-zero,
+    sizes-step, sizes-zero, chain-nil, chain-cons, snoc-cons, replicate-step, replicate-zero
+from std.List use append-nil, append_assoc
+from Rattle.fst.crate.proofs.Streaming use back-zero, best-step, best-zero, complete-zero
+from Rattle.fst.crate.proofs.Nodes use byte_is, mul-step, scan-hit, scan-miss, shift-fits, unpack-step
+from Rattle.fst.specs.Format use
+    any_count, any_node, at, common_inputs, decode, find_input, index_size, input, less, need, next_node, one_node, output, scan,
+    target, unpack
+from Rattle.fst.specs.Reading use get, opened, walk
+from RattleGenerated.Prelude use Bool, None, Some, cond, eqb, false, leb, ltb, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, mul-step, append-nil, append_assoc, pack-zero, pack-step, downto-zero,
+    downto-step, index-zero, index-step, hash-zero, hash-step, same_trans-zero, same_trans-step, same_upto-zero,
+    same_upto-step, add_prefix-zero, add_prefix-step, before_at-zero, before_at-step, sizes-zero, sizes-step,
+    chain-nil, chain-cons, snoc-cons, replicate-step, replicate-zero,
+    best-zero, best-step, complete-zero, back-zero)
+
+-- ---- unpack
+
+pub node-byte-returns {𝓁} : node-byte-returns-goal {𝓁}
+node-byte-returns known = sym (byte_is known.args.bs.now known.args.i known.element-bs.value known.element-bs.is)
+
+pub node-common_input-returns {𝓁} : node-common_input-returns-goal {𝓁}
+node-common_input-returns known =
+  sym (byte_is common_inputs (known.args.c - 1) known.element-value.value known.element-value.is)
+
+pub node-unpack-loop-k-init {𝓁} : node-unpack-loop-k-init-goal {𝓁}
+unfolding unpack
+node-unpack-loop-k-init known = (omega, refl, omega)
+
+pub node-unpack-loop-k-preserved {𝓁} : node-unpack-loop-k-preserved-goal {𝓁}
+node-unpack-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let fit = shift-fits known.element-bs.value known.loop-k.v known.loop-k.k known.ranges-bs.value
+              (omega (inv.0, known.loop-k-test.is, known.requires.unnamed-1)) inv.2 in
+  let e = byte_is known.args.bs.now (known.args.i + known.loop-k.k) known.element-bs.value known.element-bs.is in
+  let step = unpack-step known.args.bs.now known.args.i known.loop-k.k in
+  ( omega (known.loop-k-test.is, known.k.is)
+  , grind (known.v.is, known.k.is, fit.0, inv.1, e, step)
+  , grind (known.v.is, known.k.is, fit.0, fit.1) )
+
+-- ---- decode
+
+pub node-decode-returns-then-a-eq0 {𝓁} : node-decode-returns-then-a-eq0-goal {𝓁}
+unfolding decode
+node-decode-returns-then-a-eq0 known = grind_qf
+
+pub node-decode-returns-then-a-len {𝓁} : node-decode-returns-then-a-len-goal {𝓁}
+unfolding decode
+node-decode-returns-then-a-len known = grind_qf
+
+pub node-decode-returns-then-skip-a {𝓁} : node-decode-returns-then-skip-a-goal {𝓁}
+unfolding decode
+node-decode-returns-then-skip-a known = grind_qf
+
+pub node-decode-returns-then-skip-a-2 {𝓁} : node-decode-returns-then-skip-a-2-goal {𝓁}
+unfolding decode
+node-decode-returns-then-skip-a-2 known = grind_qf
+
+pub node-decode-returns-then-ts-lt1 {𝓁} : node-decode-returns-then-ts-lt1-goal {𝓁}
+unfolding decode
+node-decode-returns-then-ts-lt1 known = grind_qf
+
+pub node-decode-returns-then-need-a {𝓁} : node-decode-returns-then-need-a-goal {𝓁}
+unfolding decode
+node-decode-returns-then-need-a known = grind_qf
+
+pub node-decode-returns {𝓁} : node-decode-returns-goal {𝓁}
+unfolding decode
+node-decode-returns known = grind_qf
+
+-- ---- transitions
+
+pub node-output-returns {𝓁} : node-output-returns-goal {𝓁}
+unfolding output
+node-output-returns known = grind_qf
+
+pub node-target-returns {𝓁} : node-target-returns-goal {𝓁}
+unfolding target
+node-target-returns known = grind_qf
+
+pub node-input-returns {𝓁} : node-input-returns-goal {𝓁}
+unfolding input
+node-input-returns known = grind_qf
+
+pub node-scan-returns-then-byte-b {𝓁} : node-scan-returns-then-byte-b-goal {𝓁}
+node-scan-returns-then-byte-b known =
+  let inv = known.loop-p.invariant in
+  sym (scan-hit known.args.bs.now known.args.b known.args.start known.args.n known.loop-p.p known.loop-p-test.is inv.1
+    (sym known.byte.ensures.value ∙ known.if-byte-b.is))
+
+pub node-scan-returns {𝓁} : node-scan-returns-goal {𝓁}
+node-scan-returns known =
+  let inv = known.loop-p.invariant in
+  sym (scan-miss known.args.bs.now known.args.b known.args.start known.args.n
+    (λ q lt. inv.1 q (omega (lt, inv.0, known.loop-p-test.is))))
+
+pub node-find_input-returns {𝓁} : node-find_input-returns-goal {𝓁}
+unfolding find_input
+node-find_input-returns known = grind_qf
+
+-- ---- Map
+
+pub impl-Map-new-returns-then-n-lt36 {𝓁} : impl-Map-new-returns-then-n-lt36-goal {𝓁}
+unfolding opened
+impl-Map-new-returns-then-n-lt36 known = grind_qf
+
+pub impl-Map-new-returns-then-version-ne3 {𝓁} : impl-Map-new-returns-then-version-ne3-goal {𝓁}
+unfolding opened
+impl-Map-new-returns-then-version-ne3 known = grind_qf
+
+pub impl-Map-new-returns-then-n-ne36 {𝓁} : impl-Map-new-returns-then-n-ne36-goal {𝓁}
+unfolding opened
+impl-Map-new-returns-then-n-ne36 known = grind
+
+pub impl-Map-new-returns {𝓁} : impl-Map-new-returns-goal {𝓁}
+unfolding opened
+impl-Map-new-returns known = grind
+
+pub impl-Map-get-returns-in-None-2 {𝓁} : impl-Map-get-returns-in-None-2-goal {𝓁}
+unfolding walk
+impl-Map-get-returns-in-None-2 known = grind_qf
+
+pub impl-Map-get-returns-in-None-3 {𝓁} : impl-Map-get-returns-in-None-3-goal {𝓁}
+unfolding walk
+impl-Map-get-returns-in-None-3 known = grind_qf
+
+pub impl-Map-get-returns-in-None-4 {𝓁} : impl-Map-get-returns-in-None-4-goal {𝓁}
+unfolding walk
+impl-Map-get-returns-in-None-4 known = grind_qf
+
+pub impl-Map-get-loop-b-preserved {𝓁} : impl-Map-get-loop-b-preserved-goal {𝓁}
+unfolding walk
+impl-Map-get-loop-b-preserved known =
+  let inv = known.loop-b.invariant in
+  (inv.0, known.decode-2.ensures.fits _ known.in-Some-decode.is, grind_qf)
+
+pub impl-Map-get-returns {𝓁} : impl-Map-get-returns-goal {𝓁}
+unfolding walk
+impl-Map-get-returns known = grind_qf

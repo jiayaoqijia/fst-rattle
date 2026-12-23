@@ -1,0 +1,62 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a lookup gives: the walk from the root along the bytes of a key, adding the outputs of the transitions that it
+-- takes, modulo 2^64. Opening a buffer checks its length, its version and its root.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Format use Header, decode, find_input, output, target, unpack
+from Rattle.fst.types use Error, Format, Version
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from RattleGenerated.Prelude use Err, Ok, Result
+
+-- ---- Opening
+
+-- A buffer that opened: its bytes, the address of its root and the number of keys that its footer states.
+pub record Fst : Type 0 where
+  pub bytes : List ℕ
+  pub root : ℕ
+  pub count : ℕ
+
+-- The version that this library reads and writes.
+abbrev pub version : ℕ
+version = 3
+
+-- A buffer opens if it has room for a header and a footer, is of version 3, and its root is not the empty final node
+-- unless the buffer holds no other node. As in the crate, a root at any other address opens: reading checks it.
+unfoldable pub opened : List ℕ → Result Fst Error
+opened bs =
+  cond (ltb (length bs) 36) (Err (Format (length bs)))
+    (cond (eqb (unpack bs 0 8) version)
+      (cond (eqb (unpack bs (length bs - 12) 8) 0 && not (eqb (length bs) 36))
+        (Err (Format (length bs)))
+        (Ok (record { bytes = bs; root = unpack bs (length bs - 12) 8; count = unpack bs (length bs - 20) 8 })))
+      (Err (Version version (unpack bs 0 8))))
+
+-- ---- Lookups
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+-- From node `h`, with `acc` added so far, along `key`.
+unfoldable pub walk : List ℕ → Header → ℕ → List ℕ → Option ℕ
+walk bs h acc [] = cond h.final (some (add64 acc h.final_out)) none
+walk bs h acc (b ∷ key) =
+  elim (find_input bs h b) [
+    none ↦ none
+  | some i ↦ elim (target bs h i) [
+      none ↦ none
+    | some a ↦ elim (decode bs a) [
+        none ↦ none
+      | some h2 ↦ walk bs h2 (add64 acc (output bs h i)) key ] ] ]
+
+-- The value of `key` in the buffer whose root is at `root`.
+abbrev pub get : List ℕ → ℕ → List ℕ → Option ℕ
+get bs root key = elim (decode bs root) [ none ↦ none | some h ↦ walk bs h 0 key ]
+
+abbrev pub is_some : Option ℕ → Bool
+is_some = elim [ none ↦ false | some _ ↦ true ]

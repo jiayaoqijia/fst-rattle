@@ -1,0 +1,40 @@
+-- Copyright 2026 The snap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- CRC-32C, a bit at a time, and the mask that the Snappy framing format and the crate `fst` apply to it.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from native.Bits use test_bit
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- This is the register after one bit of 0. If a bit of 1 falls out, the polynomial is added.
+unfoldable pub shifted : (crc : ℕ) → ℕ
+shifted crc = bit_xor (crc / 2) (cond (test_bit crc 0) 0x82f63b78 0)
+
+-- The register after this many bits of 0
+unfoldable pub after : (bits crc : ℕ) → ℕ
+after zero crc = crc
+after (suc n) crc = after n (shifted crc)
+
+-- The register after these bytes. Each one is added to its low bits, and then eight bits are shifted out.
+unfoldable pub register : (crc : ℕ) → List ℕ → ℕ
+register crc [] = crc
+register crc (byte ∷ rest) = register (after 8 (bit_xor crc byte)) rest
+
+abbrev pub crc32c : List ℕ → ℕ
+crc32c bytes = bit_xor (register 0xffffffff bytes) 0xffffffff
+
+-- What is stored: the checksum rotated right by 15 bits, plus a constant
+abbrev pub masked : ℕ → ℕ
+masked crc = (crc / 2 ^ 15 + crc % 2 ^ 15 * 2 ^ 17 + 0xa282ead8) % 2 ^ 32
+
+abbrev pub checksum : List ℕ → ℕ
+checksum bytes = masked (crc32c bytes)
+
+-- A checksum can be computed in pieces.
+pub register-append : (crc : ℕ) (xs ys : List ℕ) → register crc (xs ++ ys) ≡ register (register crc xs) ys
+unfolding register
+register-append crc [] ys = refl
+register-append crc (x ∷ xs) ys = register-append (after 8 (bit_xor crc x)) xs ys

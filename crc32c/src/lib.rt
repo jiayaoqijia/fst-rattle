@@ -1,0 +1,13 @@
+// Copyright 2026 The snap-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! CRC-32C with the mask of the Snappy framing format, copied from snap-rattle. The crate `fst` stores the same
+//! checksum at the end of each buffer.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod crc32;
+mod table;
+
+pub use crc32::checksum;

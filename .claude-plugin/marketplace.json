@@ -1,0 +1,15 @@
+{
+  "name": "fst-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use fst-rattle, an ordered map of byte strings to u64 in one compact buffer, with proofs, for Rattle.",
+  "plugins": [
+    {
+      "name": "fst-rattle",
+      "source": "./",
+      "description": "Use fst-rattle, an ordered map of byte strings to u64 in one compact buffer, with proofs, for Rattle."
+    }
+  ]
+}

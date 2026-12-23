@@ -1,0 +1,225 @@
+// Copyright 2026 The fst-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keys in order: each function gives exactly what `specs/Streams.antt` says, with loops only, so that no buffer,
+//! however deep, makes it recurse.
+
+use crate::build::{before, copy_bytes, copy_prefix, same_bytes};
+use crate::node::{decode, find_input, input, output, target, Node};
+use std::marker::Model;
+
+ghost { from native.List use get_or, take };
+
+/// A transition followed, as `specs.Edge` describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct Edge {
+    pub(crate) out: u64,
+    pub(crate) addr: usize,
+    pub(crate) node: Node,
+}
+
+impl Model for Edge {
+    ghost Value = { specs.Edge };
+    ghost Edge = { λ out addr node. record { out = out; addr = addr; node = node } };
+}
+
+fn follow(bs: &[u8], h: &Node, i: usize) -> Option<Edge>
+    requires { specs.fits bs.now h.now }
+    requires { i < h.now.ntrans }
+    ensures { result ≡ specs.follow bs.now h.now i }
+    ensures fits { (e : _) → result ≡ Some e → specs.fits bs.now e.node }
+{
+    let a = match target(bs, h, i) {
+        None => return None,
+        Some(a) => a,
+    };
+    if !(a == 0 || a < h.addr) {
+        return None;
+    }
+    match decode(bs, a) {
+        None => None,
+        Some(h2) => Some(Edge { out: output(bs, h, i), addr: a, node: h2 }),
+    }
+}
+
+fn above_bound(has: bool, b: u8, c: u8) -> bool
+    ensures { result ≡ specs.above_bound (cond has (Some b) None) c }
+{
+    !has || b < c
+}
+
+/// The transition with the smallest input above the bound, if `has`, else the smallest input.
+fn above(bs: &[u8], h: &Node, has: bool, b: u8) -> Option<usize>
+    requires { specs.fits bs.now h.now }
+    ensures { result ≡ specs.above bs.now h.now (cond has (Some b) None) }
+    ensures below { (i : ℕ) → result ≡ Some i → i < h.now.ntrans }
+{
+    let mut best: Option<usize> = None;
+    let mut k = 0;
+    while k < h.ntrans {
+        let c = input(bs, h, k);
+        if above_bound(has, b, c) {
+            best = match best {
+                None => Some(k),
+                Some(j) => {
+                    if c < input(bs, h, j) { Some(k) } else { Some(j) }
+                }
+            };
+        }
+        k += 1;
+    }
+    best
+}
+
+/// Down along the smallest inputs to a final node, in at most `bs.len() + 1` steps.
+fn complete(bs: &[u8], h0: Node, acc0: u64, key0: Vec<u8>) -> Option<(Vec<u8>, u64)>
+    requires { specs.fits bs.now h0 }
+    ensures { result ≡ specs.complete bs.now h0 acc0 key0 (length bs.now + 1) }
+{
+    let mut h = h0;
+    let mut acc = acc0;
+    let mut key = key0;
+    let mut fuel = bs.len() + 1;
+    while fuel > 0 {
+        fuel -= 1;
+        if h.is_final {
+            return Some((key, acc.wrapping_add(h.final_out)));
+        }
+        let i = match above(bs, &h, false, 0) {
+            None => return None,
+            Some(i) => i,
+        };
+        let x = match follow(bs, &h, i) {
+            None => return None,
+            Some(x) => x,
+        };
+        key.push(input(bs, &h, i));
+        acc = acc.wrapping_add(x.out);
+        h = x.node;
+    }
+    None
+}
+
+fn byte_or(lo: &[u8], d: usize) -> u8
+    ensures { result ≡ get_or lo.now d 0 }
+{
+    if d < lo.len() { lo[d] } else { 0 }
+}
+
+fn step_at(st: &[(usize, u64)], d: usize) -> (usize, u64)
+    ensures { result ≡ get_or st.now d specs.no_step }
+{
+    if d < st.len() { st[d] } else { (0, 0) }
+}
+
+/// The address and the output so far at each depth, down along `lo`.
+fn descend(bs: &[u8], root: usize, h0: Node, lo: &[u8]) -> Vec<(usize, u64)>
+    requires { specs.fits bs.now h0 }
+    ensures { result ≡ specs.descend bs.now root h0 0 lo.now 0 (length lo.now) }
+{
+    let mut st: Vec<(usize, u64)> = Vec::new();
+    let mut a = root;
+    let mut h = h0;
+    let mut acc: u64 = 0;
+    let mut d = 0;
+    'walk: loop {
+        st.push((a, acc));
+        if d >= lo.len() {
+            break 'walk;
+        }
+        let i = match find_input(bs, &h, lo[d]) {
+            None => break 'walk,
+            Some(i) => i,
+        };
+        let x = match follow(bs, &h, i) {
+            None => break 'walk,
+            Some(x) => x,
+        };
+        a = x.addr;
+        h = x.node;
+        acc = acc.wrapping_add(x.out);
+        d += 1;
+    }
+    st
+}
+
+/// The depths below `n`, the deepest first, as `specs.back` tries them.
+fn back(bs: &[u8], lo: &[u8], st: &[(usize, u64)]) -> Option<(Vec<u8>, u64)>
+    ensures { result ≡ specs.back bs.now lo.now st.now (length st.now) }
+{
+    let mut n = st.len();
+    while n > 0 {
+        n -= 1;
+        let (a, acc) = step_at(st, n);
+        let h = match decode(bs, a) {
+            None => return None,
+            Some(h) => h,
+        };
+        let i = match above(bs, &h, n != lo.len(), byte_or(lo, n)) {
+            None => continue,
+            Some(i) => i,
+        };
+        let x = match follow(bs, &h, i) {
+            None => return None,
+            Some(x) => x,
+        };
+        let mut key = copy_prefix(lo, n);
+        key.push(input(bs, &h, i));
+        return complete(bs, x.node, acc.wrapping_add(x.out), key);
+    }
+    None
+}
+
+/// The smallest key at or after `lo` (after it, if `incl` is false), and its value.
+pub(crate) fn seek(bs: &[u8], root: usize, lo: &[u8], incl: bool) -> Option<(Vec<u8>, u64)>
+    ensures { result ≡ specs.seek bs.now root lo.now incl }
+{
+    let h0 = match decode(bs, root) {
+        None => return None,
+        Some(h) => h,
+    };
+    let st = descend(bs, root, h0, lo);
+    let n = st.len();
+    let (a, acc) = step_at(&st, n.saturating_sub(1));
+    if n.saturating_sub(1) == lo.len() && incl {
+        let h = match decode(bs, a) {
+            None => return None,
+            Some(h) => h,
+        };
+        if h.is_final {
+            return Some((copy_bytes(lo), acc.wrapping_add(h.final_out)));
+        }
+    }
+    back(bs, lo, &st)
+}
+
+/// Where a stream stands, as `specs.Cursor` describes it.
+#[derive(Drop)]
+pub struct Cursor {
+    pub(crate) lo: Vec<u8>,
+    pub(crate) lo_incl: bool,
+    pub(crate) hi: Vec<u8>,
+    pub(crate) has_hi: bool,
+    pub(crate) hi_incl: bool,
+    pub(crate) done: bool,
+}
+
+impl Model for Cursor {
+    ghost Value = { specs.Cursor };
+    ghost Cursor = {
+        λ lo lo_incl hi has_hi hi_incl done.
+            record { lo = lo; lo_incl = lo_incl; hi = hi; has_hi = has_hi; hi_incl = hi_incl; done = done }
+    };
+}
+
+pub(crate) fn below_hi(c: &Cursor, k: &[u8]) -> bool
+    ensures { result ≡ specs.below_hi c.now k.now }
+{
+    !c.has_hi || before(k, &c.hi) || (c.hi_incl && same_bytes(k, &c.hi))
+}
+
+pub(crate) fn after_lo(c: &Cursor, k: &[u8]) -> bool
+    ensures { result ≡ specs.after_lo c.now k.now }
+{
+    if c.lo_incl { !before(k, &c.lo) } else { before(&c.lo, k) }
+}

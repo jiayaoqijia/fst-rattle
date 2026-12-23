@@ -1,0 +1,79 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about bytes and numbers that the proofs of the reader use.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Format use at, scan, unpack
+from native.Decide use dec_lt
+from native.Nat use mul-le-mul_right, suc-mul
+from native.Bool use eqb
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A byte that indexing found is the byte that `at` names.
+pub byte_is : (bs : List ℕ) (i e : ℕ) → get_elem? bs i ≡ some e → at bs i ≡ e
+byte_is bs i e found = elim (dec_lt i (length bs)) [
+    yes lt ↦ cc (get_elem?-eq-get_or bs 0 lt, found)
+  | no ge ↦ absurd (cc (get_elem?-eq-none bs {n = i} (omega ge), found)) ]
+
+pub unpack-step : (bs : List ℕ) (i k : ℕ) → unpack bs i (k + 1) ≡ unpack bs i k + at bs (i + k) * 256 ^ k
+unfolding unpack
+unpack-step bs i k = let next : k + 1 ≡ suc k = omega in ap (unpack bs i) next
+
+-- A byte shifted by fewer than 8 bytes stays below 2^64, and so does the sum with what is below it.
+pub shift-fits : (e v k : ℕ) → e < 256 → k < 8 → v < 256 ^ k
+    → (e * 2 ^ (8 * k) % 2 ^ 64 ≡ e * 256 ^ k) × (v + e * 256 ^ k < 256 ^ (k + 1))
+shift-fits e v zero he hk hv = (omega, omega)
+shift-fits e v (suc zero) he hk hv = (omega, omega)
+shift-fits e v (suc (suc zero)) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc zero))) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc (suc zero)))) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc (suc (suc zero))))) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc (suc (suc (suc zero)))))) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc (suc (suc (suc (suc zero))))))) he hk hv = (omega, omega)
+shift-fits e v (suc (suc (suc (suc (suc (suc (suc (suc k)))))))) _ hk _ = absurd (omega hk)
+
+pub mul-step : (i n t : ℕ) → i < n → i * t + t ≤ n * t
+mul-step i n t lt = omega (suc-mul i t, mul-le-mul_right t lt)
+
+-- ---- The linear search of a small node
+
+shift : (s q : ℕ) → s + suc q ≡ suc s + q
+shift s q = omega
+
+pub scan-hit : (bs : List ℕ) (b s n p : ℕ) → p < n
+    → ((q : ℕ) → q < p → at bs (s + q) ≡ b → ⊥) → at bs (s + p) ≡ b → scan bs s n b ≡ some p
+unfolding scan
+scan-hit bs b s zero p lt miss hit = absurd (omega lt)
+scan-hit bs b s (suc n) zero lt miss hit =
+  let same : s + 0 ≡ s = omega in
+  let e : at bs s ≡ b = sym (ap (at bs) same) ∙ hit in
+  grind_qf (e)
+scan-hit bs b s (suc n) (suc p) lt miss hit =
+  let same : s + 0 ≡ s = omega in
+  let first : at bs s ≡ b → ⊥ = λ e. miss 0 omega (ap (at bs) same ∙ e) in
+  let rest : scan bs (suc s) n b ≡ some p =
+    scan-hit bs b (suc s) n p (omega lt)
+      (λ q lt2 e. miss (suc q) (omega lt2) (ap (at bs) (shift s q) ∙ e))
+      (ap (at bs) (sym (shift s p)) ∙ hit) in
+  grind_qf (first, rest)
+
+pub scan-miss : (bs : List ℕ) (b s n : ℕ)
+    → ((q : ℕ) → q < n → at bs (s + q) ≡ b → ⊥) → scan bs s n b ≡ none
+unfolding scan
+scan-miss bs b s zero miss = refl
+scan-miss bs b s (suc n) miss =
+  let same : s + 0 ≡ s = omega in
+  let first : at bs s ≡ b → ⊥ = λ e. miss 0 omega (ap (at bs) same ∙ e) in
+  let rest : scan bs (suc s) n b ≡ none =
+    scan-miss bs b (suc s) n (λ q lt2 e. miss (suc q) (omega lt2) (ap (at bs) (shift s q) ∙ e)) in
+  grind_qf (first, rest)
+
+-- An element that indexing found is the one that `get_or` gives.
+pub elem_is {ℓ} : {A : Type ℓ} (l : List A) (i : ℕ) (e d : A) → get_elem? l i ≡ some e → get_or l i d ≡ e
+elem_is l i e d found = elim (dec_lt i (length l)) [
+    yes lt ↦ cc (get_elem?-eq-get_or l d lt, found)
+  | no ge ↦ absurd (cc (get_elem?-eq-none l {n = i} (omega ge), found)) ]

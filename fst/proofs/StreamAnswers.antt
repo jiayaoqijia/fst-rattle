@@ -1,0 +1,256 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Answers to the goals of the streams.
+
+from RattleGenerated.Prelude use ThisTarget
+mod StreamAnswers ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.crate.needs use
+    build-copy_prefix-loop-k-preserved-goal, build-copy_prefix-returns-goal, stream-back-loop-n-preserved-goal,
+    stream-back-returns-goal, stream-back-returns-in-None-2-goal, stream-back-returns-in-None-goal,
+    stream-byte_or-returns-goal, stream-complete-loop-fuel-preserved-goal, stream-complete-returns-in-None-2-goal,
+    stream-complete-returns-in-None-goal, stream-complete-returns-then-is_final-goal, stream-descend-returns-goal,
+    stream-descend-walk-preserved-goal, stream-step_at-returns-goal
+from Rattle.fst.crate.proofs.Nodes use elem_is
+from Rattle.fst.crate.proofs.Streaming use back-step, complete-step, descend-end, descend-step, take-step
+from Rattle.fst.specs.Streams use above, back, bound_at, complete, descend, follow, no_step
+from Rattle.fst.specs.Format use decode, find_input, input
+from std.Bool use false, true
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.crate.proofs.Steps use snoc-cons
+from std.Option use none, some
+from Rattle.fst.specs.Format use fits
+from RattleGenerated.Prelude use inl, inr
+from native.List use get_or, get_or-eq_default, length, take, take_of_length-le
+from std.List use [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub stream-byte_or-returns {𝓁} : stream-byte_or-returns-goal {𝓁}
+stream-byte_or-returns known = elim known.if-d-len.branch [
+    inl way ↦ way.value-is ∙ sym (elem_is known.args.lo.now known.args.d way.element-lo.value 0 way.element-lo.is)
+  | inr way ↦ way.value-is ∙ sym (get_or-eq_default known.args.lo.now 0 {n = known.args.d} (omega (way.if-d-len.is, known.len.ensures.value))) ]
+
+pub stream-step_at-returns {𝓁} : stream-step_at-returns-goal {𝓁}
+stream-step_at-returns known = elim known.if-d-len.branch [
+    inl way ↦ way.value-is ∙ sym (elem_is known.args.st.now known.args.d way.element-st.value no_step way.element-st.is)
+  | inr way ↦ way.value-is ∙ sym (get_or-eq_default known.args.st.now no_step {n = known.args.d} (omega (way.if-d-len.is, known.len.ensures.value))) ]
+
+pub build-copy_prefix-loop-k-preserved {𝓁} : build-copy_prefix-loop-k-preserved-goal {𝓁}
+build-copy_prefix-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  ( omega (inv.0, known.k.is, known.if-k-n.is)
+  , omega (inv.1, known.k.is, known.if-k-len.is, known.len.ensures.value)
+  , known.push.ensures.value ∙ ap (λ l. l ++ (known.element-a.value ∷ [])) inv.2
+      ∙ sym (take-step known.args.a.now known.loop-k.k known.element-a.value known.element-a.is)
+      ∙ ap (λ n. take n known.args.a.now) (sym known.k.is) )
+
+pub build-copy_prefix-returns {𝓁} : build-copy_prefix-returns-goal {𝓁}
+build-copy_prefix-returns known =
+  let inv = known.loop-k.invariant in
+  elim known.not-then-k-n.branch [
+    inl way ↦ inv.2 ∙ ap (λ n. take n known.args.a.now) (omega (inv.0, way.if-k-n.is))
+  | inr way ↦
+      let e : known.loop-k.k ≡ length known.args.a.now = omega (inv.1, way.if-k-len.is, way.len.ensures.value) in
+      inv.2 ∙ ap (λ n. take n known.args.a.now) e ∙ take_of_length-le known.args.a.now {i = length known.args.a.now} (omega)
+        ∙ sym (take_of_length-le known.args.a.now {i = known.args.n} (omega (inv.0, e))) ]
+
+pub stream-complete-returns-then-is_final {𝓁} : stream-complete-returns-then-is_final-goal {𝓁}
+stream-complete-returns-then-is_final known =
+  let inv = known.loop-fuel.invariant in
+  let bs = known.args.bs.now in
+  let h = known.loop-fuel.h in
+  let e : known.loop-fuel.fuel ≡ known.fuel-2.result + 1 = omega (known.fuel-2.is, known.loop-fuel-test.is) in
+  let cs = complete-step bs h known.loop-fuel.acc known.loop-fuel.key known.fuel-2.result in
+  let F : h.final ≡ true = ap (λ x. x.final) known.fields_of-h.is ∙ known.if-is_final.is in
+  let O : h.final_out ≡ known.fields_of-h.final_out = ap (λ x. x.final_out) known.fields_of-h.is in
+  let W : known.wrapping_add.result ≡ add64 known.loop-fuel.acc h.final_out =
+    grind_qf (known.wrapping_add.ensures.value, O) in
+  let X : complete bs h known.loop-fuel.acc known.loop-fuel.key known.loop-fuel.fuel
+          ≡ some (known.loop-fuel.key, known.wrapping_add.result) =
+    grind_qf (ap (complete bs h known.loop-fuel.acc known.loop-fuel.key) e, cs, F, W) in
+  sym X ∙ inv.1
+
+pub stream-complete-returns-in-None {𝓁} : stream-complete-returns-in-None-goal {𝓁}
+stream-complete-returns-in-None known =
+  let inv = known.loop-fuel.invariant in
+  let bs = known.args.bs.now in
+  let h = known.loop-fuel.h in
+  let e : known.loop-fuel.fuel ≡ known.fuel-2.result + 1 = omega (known.fuel-2.is, known.loop-fuel-test.is) in
+  let cs = complete-step bs h known.loop-fuel.acc known.loop-fuel.key known.fuel-2.result in
+  let F : h.final ≡ false = ap (λ x. x.final) known.fields_of-h.is ∙ known.if-is_final.is in
+  let A : above bs h none ≡ none = sym known.above.ensures.value ∙ known.in-None.is in
+  let X : complete bs h known.loop-fuel.acc known.loop-fuel.key known.loop-fuel.fuel ≡ none =
+    grind_qf (ap (complete bs h known.loop-fuel.acc known.loop-fuel.key) e, cs, F, A) in
+  sym X ∙ inv.1
+
+pub stream-complete-returns-in-None-2 {𝓁} : stream-complete-returns-in-None-2-goal {𝓁}
+stream-complete-returns-in-None-2 known =
+  let inv = known.loop-fuel.invariant in
+  let bs = known.args.bs.now in
+  let h = known.loop-fuel.h in
+  let e : known.loop-fuel.fuel ≡ known.fuel-2.result + 1 = omega (known.fuel-2.is, known.loop-fuel-test.is) in
+  let cs = complete-step bs h known.loop-fuel.acc known.loop-fuel.key known.fuel-2.result in
+  let F : h.final ≡ false = ap (λ x. x.final) known.fields_of-h.is ∙ known.if-is_final.is in
+  let A : above bs h none ≡ some known.in-Some.field-0 = sym known.above.ensures.value ∙ known.in-Some.is in
+  let Fo : follow bs h known.in-Some.field-0 ≡ none = sym known.follow.ensures.value ∙ known.in-None-follow.is in
+  let X : complete bs h known.loop-fuel.acc known.loop-fuel.key known.loop-fuel.fuel ≡ none =
+    grind_qf (ap (complete bs h known.loop-fuel.acc known.loop-fuel.key) e, cs, F, A, Fo) in
+  sym X ∙ inv.1
+
+pub stream-complete-loop-fuel-preserved {𝓁} : stream-complete-loop-fuel-preserved-goal {𝓁}
+stream-complete-loop-fuel-preserved known =
+  let inv = known.loop-fuel.invariant in
+  let bs = known.args.bs.now in
+  let h = known.loop-fuel.h in
+  let i = known.in-Some.field-0 in
+  let e : known.loop-fuel.fuel ≡ known.fuel-2.result + 1 = omega (known.fuel-2.is, known.loop-fuel-test.is) in
+  let cs = complete-step bs h known.loop-fuel.acc known.loop-fuel.key known.fuel-2.result in
+  let F : h.final ≡ false = ap (λ x. x.final) known.fields_of-h.is ∙ known.if-is_final.is in
+  let A : above bs h none ≡ some i = sym known.above.ensures.value ∙ known.in-Some.is in
+  let Fo : follow bs h i ≡ some known.in-Some-follow.field-0 = sym known.follow.ensures.value ∙ known.in-Some-follow.is in
+  let N : known.in-Some-follow.field-0.node ≡ known.fields_of-x.node = ap (λ y. y.node) known.fields_of-x.is in
+  let Ou : known.in-Some-follow.field-0.out ≡ known.fields_of-x.out = ap (λ y. y.out) known.fields_of-x.is in
+  let W : known.wrapping_add-acc.result ≡ add64 known.loop-fuel.acc known.in-Some-follow.field-0.out =
+    grind_qf (known.wrapping_add-acc.ensures.value, Ou) in
+  let K : known.borrow-push.new ≡ known.loop-fuel.key ++ (input bs h i ∷ []) =
+    known.push.ensures.value ∙ ap (λ c. known.loop-fuel.key ++ (c ∷ [])) known.input.ensures.value in
+  let X : complete bs h known.loop-fuel.acc known.loop-fuel.key known.loop-fuel.fuel
+          ≡ complete bs known.fields_of-x.node known.wrapping_add-acc.result known.borrow-push.new known.fuel-2.result =
+    grind_qf (ap (complete bs h known.loop-fuel.acc known.loop-fuel.key) e, cs, F, A, Fo, N, W, K) in
+  ( subst (λ y. fits bs y) N (known.follow.ensures.fits known.in-Some-follow.field-0 known.in-Some-follow.is)
+  , sym X ∙ inv.1 )
+
+pub stream-descend-walk-preserved {𝓁} : stream-descend-walk-preserved-goal {𝓁}
+stream-descend-walk-preserved known =
+  let inv = known.walk.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let h = known.walk.h in
+  let d = known.walk.d in
+  let i = known.in-Some.field-0 in
+  let lt : d < length lo = omega (known.if-d-len.is, known.len.ensures.value) in
+  let ds = descend-step bs known.walk.a h known.walk.acc lo d lt in
+  let G : get_or lo d 0 ≡ known.element-lo.value = elem_is lo d known.element-lo.value 0 known.element-lo.is in
+  let Fi : find_input bs h (get_or lo d 0) ≡ some i = ap (find_input bs h) G ∙ sym known.find_input.ensures.value ∙ known.in-Some.is in
+  let Fo : follow bs h i ≡ some known.in-Some-follow.field-0 = sym known.follow.ensures.value ∙ known.in-Some-follow.is in
+  let N : known.in-Some-follow.field-0.node ≡ known.fields_of-x.node = ap (λ y. y.node) known.fields_of-x.is in
+  let Ad : known.in-Some-follow.field-0.addr ≡ known.fields_of-x.addr = ap (λ y. y.addr) known.fields_of-x.is in
+  let Ou : known.in-Some-follow.field-0.out ≡ known.fields_of-x.out = ap (λ y. y.out) known.fields_of-x.is in
+  let W : known.wrapping_add-acc.result ≡ add64 known.walk.acc known.in-Some-follow.field-0.out =
+    grind_qf (known.wrapping_add-acc.ensures.value, Ou) in
+  let D' = descend bs known.fields_of-x.addr known.fields_of-x.node known.wrapping_add-acc.result lo known.d.result
+             (length lo - known.d.result) in
+  let X : descend bs known.walk.a h known.walk.acc lo d (length lo - d) ≡ (known.walk.a, known.walk.acc) ∷ D' =
+    grind_qf (ds, Fi, Fo, N, Ad, W, known.d.is) in
+  ( subst (λ y. fits bs y) N (known.follow.ensures.fits known.in-Some-follow.field-0 known.in-Some-follow.is)
+  , omega (lt, known.d.is)
+  , ap (λ l. l ++ D') known.push.ensures.value ∙ snoc-cons known.walk.st (known.walk.a, known.walk.acc) D'
+      ∙ ap (λ l. known.walk.st ++ l) (sym X) ∙ inv.2 )
+
+pub stream-descend-returns {𝓁} : stream-descend-returns-goal {𝓁}
+stream-descend-returns known =
+  let inv = known.walk.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let h = known.walk.h in
+  let d = known.walk.d in
+  let X : descend bs known.walk.a h known.walk.acc lo d (length lo - d) ≡ (known.walk.a, known.walk.acc) ∷ [] =
+    elim known.after-walk.branch [
+      inl way ↦ descend-end bs known.walk.a h known.walk.acc lo d (omega (way.if-d-len.is, known.len.ensures.value))
+    | inr (inl way) ↦
+        let lt : d < length lo = omega (way.if-d-len.is, known.len.ensures.value) in
+        let G : get_or lo d 0 ≡ way.element-lo.value = elem_is lo d way.element-lo.value 0 way.element-lo.is in
+        let Fi : find_input bs h (get_or lo d 0) ≡ none = ap (find_input bs h) G ∙ sym way.find_input.ensures.value ∙ way.in-None.is in
+        grind_qf (descend-step bs known.walk.a h known.walk.acc lo d lt, Fi)
+    | inr (inr way) ↦
+        let lt : d < length lo = omega (way.if-d-len.is, known.len.ensures.value) in
+        let G : get_or lo d 0 ≡ way.element-lo.value = elem_is lo d way.element-lo.value 0 way.element-lo.is in
+        let Fi : find_input bs h (get_or lo d 0) ≡ some way.in-Some.field-0 =
+          ap (find_input bs h) G ∙ sym way.find_input.ensures.value ∙ way.in-Some.is in
+        let Fo : follow bs h way.in-Some.field-0 ≡ none = sym way.follow.ensures.value ∙ way.in-None-follow.is in
+        grind_qf (descend-step bs known.walk.a h known.walk.acc lo d lt, Fi, Fo) ] in
+  known.push.ensures.value ∙ ap (λ l. known.walk.st ++ l) (sym X) ∙ inv.2
+
+pub stream-back-returns-in-None {𝓁} : stream-back-returns-in-None-goal {𝓁}
+stream-back-returns-in-None known =
+  let inv = known.loop-n.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let st = known.args.st.now in
+  let n = known.n.result in
+  let e : known.loop-n.n ≡ n + 1 = omega (known.n.is, known.loop-n-test.is) in
+  let S : known.step_at-a.result ≡ get_or st n no_step = known.step_at-a.ensures.value in
+  let Dn : decode bs (get_or st n no_step).0 ≡ none =
+    ap (λ p. decode bs p.0) (sym S) ∙ sym known.decode.ensures.value ∙ known.in-None.is in
+  let X : back bs lo st known.loop-n.n ≡ none = grind_qf (ap (back bs lo st) e, back-step bs lo st n, Dn) in
+  sym X ∙ inv.1
+
+pub stream-back-loop-n-preserved {𝓁} : stream-back-loop-n-preserved-goal {𝓁}
+stream-back-loop-n-preserved known =
+  let inv = known.loop-n.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let st = known.args.st.now in
+  let n = known.n.result in
+  let h = known.in-Some.field-0 in
+  let e : known.loop-n.n ≡ n + 1 = omega (known.n.is, known.loop-n-test.is) in
+  let S : known.step_at-a.result ≡ get_or st n no_step = known.step_at-a.ensures.value in
+  let Dh : decode bs (get_or st n no_step).0 ≡ some h =
+    ap (λ p. decode bs p.0) (sym S) ∙ sym known.decode.ensures.value ∙ known.in-Some.is in
+  let B : known.byte_or.result ≡ get_or lo n 0 = known.byte_or.ensures.value in
+  let L : known.len.result ≡ length lo = known.len.ensures.value in
+  let A : above bs h (bound_at lo n) ≡ none =
+    rw (← B, ← L) (sym known.above.ensures.value ∙ known.in-None-above.is) in
+  let X : back bs lo st known.loop-n.n ≡ back bs lo st n = grind_qf (ap (back bs lo st) e, back-step bs lo st n, Dh, A) in
+  (omega (inv.0, e), sym X ∙ inv.1)
+
+pub stream-back-returns-in-None-2 {𝓁} : stream-back-returns-in-None-2-goal {𝓁}
+stream-back-returns-in-None-2 known =
+  let inv = known.loop-n.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let st = known.args.st.now in
+  let n = known.n.result in
+  let h = known.in-Some.field-0 in
+  let e : known.loop-n.n ≡ n + 1 = omega (known.n.is, known.loop-n-test.is) in
+  let S : known.step_at-a.result ≡ get_or st n no_step = known.step_at-a.ensures.value in
+  let Dh : decode bs (get_or st n no_step).0 ≡ some h =
+    ap (λ p. decode bs p.0) (sym S) ∙ sym known.decode.ensures.value ∙ known.in-Some.is in
+  let B : known.byte_or.result ≡ get_or lo n 0 = known.byte_or.ensures.value in
+  let L : known.len.result ≡ length lo = known.len.ensures.value in
+  let A : above bs h (bound_at lo n) ≡ some known.in-Some-above.field-0 =
+    rw (← B, ← L) (sym known.above.ensures.value ∙ known.in-Some-above.is) in
+  let Fo : follow bs h known.in-Some-above.field-0 ≡ none = sym known.follow.ensures.value ∙ known.in-None-follow.is in
+  let X : back bs lo st known.loop-n.n ≡ none = grind_qf (ap (back bs lo st) e, back-step bs lo st n, Dh, A, Fo) in
+  sym X ∙ inv.1
+
+pub stream-back-returns {𝓁} : stream-back-returns-goal {𝓁}
+stream-back-returns known =
+  let inv = known.loop-n.invariant in
+  let bs = known.args.bs.now in
+  let lo = known.args.lo.now in
+  let st = known.args.st.now in
+  let n = known.n.result in
+  let h = known.in-Some.field-0 in
+  let i = known.in-Some-above.field-0 in
+  let e : known.loop-n.n ≡ n + 1 = omega (known.n.is, known.loop-n-test.is) in
+  let S : known.step_at-a.result ≡ get_or st n no_step = known.step_at-a.ensures.value in
+  let Dh : decode bs (get_or st n no_step).0 ≡ some h =
+    ap (λ p. decode bs p.0) (sym S) ∙ sym known.decode.ensures.value ∙ known.in-Some.is in
+  let B : known.byte_or.result ≡ get_or lo n 0 = known.byte_or.ensures.value in
+  let L : known.len.result ≡ length lo = known.len.ensures.value in
+  let A : above bs h (bound_at lo n) ≡ some i = rw (← B, ← L) (sym known.above.ensures.value ∙ known.in-Some-above.is) in
+  let Fo : follow bs h i ≡ some known.in-Some-follow.field-0 = sym known.follow.ensures.value ∙ known.in-Some-follow.is in
+  let N : known.in-Some-follow.field-0.node ≡ known.fields_of-x.node = ap (λ y. y.node) known.fields_of-x.is in
+  let Ou : known.in-Some-follow.field-0.out ≡ known.fields_of-x.out = ap (λ y. y.out) known.fields_of-x.is in
+  let A1 : known.step_at-a.result.1 ≡ (get_or st n no_step).1 = ap (λ p. p.1) S in
+  let W : known.wrapping_add.result ≡ add64 (get_or st n no_step).1 known.in-Some-follow.field-0.out =
+    grind_qf (known.wrapping_add.ensures.value, Ou, A1) in
+  let K : known.borrow-push.new ≡ take n lo ++ (input bs h i ∷ []) =
+    known.push.ensures.value ∙ ap (λ c. known.copy_prefix-key.result ++ (c ∷ [])) known.input.ensures.value
+      ∙ ap (λ l. l ++ (input bs h i ∷ [])) known.copy_prefix-key.ensures.value in
+  let X : back bs lo st known.loop-n.n
+          ≡ complete bs known.fields_of-x.node known.wrapping_add.result known.borrow-push.new (length bs + 1) =
+    grind_qf (ap (back bs lo st) e, back-step bs lo st n, Dh, A, Fo, N, W, K) in
+  known.complete.ensures.value ∙ sym X ∙ inv.1

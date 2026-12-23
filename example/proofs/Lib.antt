@@ -1,0 +1,30 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use first_two-returns-goal
+from Rattle.fst.specs.Lemmas.Order use increasing
+from Rattle.fst.specs.Building use before
+from Rattle.fst.specs.Streams use next
+from RattleGenerated.Prelude use List, Bool, true, ℕ, ◌≡◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub first_two-returns {𝓁} : first_two-returns-goal {𝓁}
+first_two-returns known a b same =
+  let m = known.args.m.now in
+  let r = known.in-Some.field-0 in
+  let r2 = known.in-Some-next.field-0 in
+  let e1 : next m known.stream-s.result ≡ (some r, known.borrow-next.new) =
+    sym known.next-a.ensures.value ∙ ap (λ x. (x, known.borrow-next.new)) known.in-Some.is in
+  let e2 : next m known.borrow-next.new ≡ (some r2, known.borrow-next-2.new) =
+    sym known.next-b.ensures.value ∙ ap (λ x. (x, known.borrow-next-2.new)) known.in-Some-next.is in
+  let up = increasing m known.stream-s.result r known.borrow-next.new r2 known.borrow-next-2.new e1 e2 in
+  let ea : r.0 ≡ a = cc (same) in
+  let eb : r2.0 ≡ b = cc (same) in
+  subst (λ x. before x b ≡ true) ea (subst (λ y. before r.0 y ≡ true) eb up)

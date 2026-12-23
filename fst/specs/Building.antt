@@ -1,0 +1,370 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The bytes that the builder writes, step by step, as the crate `fst` writes them. The builder keeps the nodes of
+-- the path to the last key unfinished. Their finished transitions stand in one list, `trans`, node after node; each
+-- unfinished node may also hold the transition to the next one, which is not yet finished. A node is written once
+-- all keys that pass through it went in. A table of recently written nodes lets an equal node share their bytes:
+-- this library compares a node with the one at an address by reading that one back.
+
+from Prim.Native.Nat use bit_xor, max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.crc32c.specs use checksum
+from Rattle.fst.specs.Format use Header, decode, input, output, target
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.types use DuplicateKey, Error, OutOfOrder
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Numbers in bytes
+
+-- `n` bytes of `v`, the least significant first.
+unfoldable pub pack : ℕ → ℕ → List ℕ
+pack v zero = []
+pack v (suc n) = pack v n ++ ((v / 2 ^ (8 * n) % 256) ∷ [])
+
+-- The fewest bytes that hold `v`, and at least one.
+abbrev pub pack_size : ℕ → ℕ
+pack_size v =
+  cond (ltb v (2 ^ 8)) 1 (cond (ltb v (2 ^ 16)) 2 (cond (ltb v (2 ^ 24)) 3 (cond (ltb v (2 ^ 32)) 4
+    (cond (ltb v (2 ^ 40)) 5 (cond (ltb v (2 ^ 48)) 6 (cond (ltb v (2 ^ 56)) 7 8))))))
+
+-- ---- What the builder holds
+
+pub record Trans : Type 0 where
+  pub inp : ℕ
+  pub out : ℕ
+  pub addr : ℕ
+
+abbrev pub no_trans : Trans
+no_trans = record { inp = 0; out = 0; addr = 0 }
+
+-- Transition `k` of a list.
+abbrev pub tr : List Trans → ℕ → Trans
+tr ts k = get_or ts k no_trans
+
+-- An unfinished node: where its finished transitions start in `trans`, whether it is final and with which output,
+-- and the transition to the next unfinished node, if it has one.
+pub record Frame : Type 0 where
+  pub start : ℕ
+  pub final : Bool
+  pub final_out : ℕ
+  pub has_last : Bool
+  pub last_inp : ℕ
+  pub last_out : ℕ
+
+pub record Builder : Type 0 where
+  pub bytes : List ℕ
+  pub frames : List Frame
+  pub trans : List Trans
+  pub registry : List ℕ
+  pub has_last : Bool
+  pub last : List ℕ
+  pub last_addr : ℕ
+  pub len : ℕ
+
+-- The address of no node: a cell of the registry that is empty.
+abbrev pub none_address : ℕ
+none_address = 1
+
+-- The registry has 10000 rows of 2 cells, the most recently used first.
+abbrev pub rows : ℕ
+rows = 10000
+
+abbrev pub empty_frame : Bool → Frame
+empty_frame fin = record { start = 0; final = fin; final_out = 0; has_last = false; last_inp = 0; last_out = 0 }
+
+-- A new builder has written the version, 3, and the type of the transducer, 0.
+abbrev pub new_builder : Builder
+new_builder = record {
+  bytes = pack 3 8 ++ pack 0 8; frames = empty_frame false ∷ []; trans = []; registry = replicate (2 * rows) 1;
+  has_last = false; last = []; last_addr = none_address; len = 0 }
+
+abbrev pub frame : Builder → ℕ → Frame
+frame st i = get_or st.frames i (empty_frame false)
+
+-- ---- Writing one node
+
+-- The index of a common input in the state byte, from 1 to 63, or 0 if the input is not one of them.
+abbrev pub common_index : List ℕ
+common_index =
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 40, 31, 0, 0, 0, 0, 58, 0, 17, 13, 3, 20, 21, 22, 28, 33, 30, 36, 37, 38, 35, 25, 0, 0, 24, 0, 41,
+    0, 45, 49, 43, 44, 50, 47, 63, 62, 48, 0, 0, 59, 57, 56, 60, 52, 0, 55, 46, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32,
+    0, 5, 26, 10, 18, 2, 27, 23, 14, 8, 51, 39, 15, 16, 11, 4, 9, 61, 7, 6, 1, 19, 34, 12, 42, 29, 54, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev pub common_idx : ℕ → ℕ
+common_idx b = get_or common_index b 0
+
+-- The state byte of a node of one transition, and the input below it if it is not common.
+abbrev pub one_state : ℕ → ℕ → List ℕ
+one_state top b = cond (eqb (common_idx b) 0) (b ∷ top ∷ []) ((top + common_idx b) ∷ [])
+
+-- The difference from the address where a node starts to the address of a transition, 0 for address 0.
+abbrev pub delta : ℕ → ℕ → ℕ
+delta start a = cond (eqb a 0) 0 (start - a)
+
+-- Kind 0: one transition, with output 0, to the node written just before.
+abbrev pub next_bytes : ℕ → List ℕ
+next_bytes b = one_state 192 b
+
+-- Kind 1: one transition.
+abbrev pub one_bytes : ℕ → Trans → List ℕ
+one_bytes start t =
+  pack t.out (cond (eqb t.out 0) 0 (pack_size t.out)) ++ pack (delta start t.addr) (pack_size (delta start t.addr))
+    ++ ((pack_size (delta start t.addr) * 16 + cond (eqb t.out 0) 0 (pack_size t.out)) ∷ []) ++ one_state 128 t.inp
+
+-- The bytes `f k` for `k` from `lo + d - 1` down to `lo`.
+unfoldable pub downto : (ℕ → List ℕ) → ℕ → ℕ → List ℕ
+downto f lo zero = []
+downto f lo (suc d) = downto f (suc lo) d ++ f lo
+
+-- The sizes of a node of kind 2, after its first `k` transitions: the size of the addresses, the size of the
+-- outputs, and whether an output is not 0.
+pub record Sizes : Type 0 where
+  pub ts : ℕ
+  pub os : ℕ
+  pub any : Bool
+
+unfoldable pub sizes : ℕ → ℕ → List Trans → ℕ → Sizes
+sizes start fo ts zero = record { ts = 0; os = pack_size fo; any = not (eqb fo 0) }
+sizes start fo ts (suc k) =
+  let s : Sizes = sizes start fo ts k in
+  record {
+    ts = max s.ts (pack_size (delta start (tr ts k).addr)); os = max s.os (pack_size (tr ts k).out);
+    any = s.any || not (eqb (tr ts k).out 0) }
+
+-- The index of a node with more than 32 transitions: for each byte, the transition with that input, else 255.
+unfoldable pub index : List Trans → ℕ → List ℕ
+index ts zero = replicate 256 255
+index ts (suc k) = set (index ts k) (tr ts k).inp (k % 256)
+
+-- Kind 2: the outputs, the addresses and the inputs, the last transition first, then the index, the sizes, the
+-- number of transitions if the state byte can't hold it, and the state byte.
+abbrev pub any_bytes : ℕ → Bool → ℕ → List Trans → List ℕ
+any_bytes start fin fo ts =
+  let n : ℕ = length ts in
+  let s : Sizes = sizes start fo ts n in
+  let os : ℕ = cond s.any s.os 0 in
+  let count : ℕ = cond (leb n 63) n 0 in
+  cond s.any (cond fin (pack fo os) [] ++ downto (λ k. pack (tr ts k).out os) 0 n) []
+    ++ downto (λ k. pack (delta start (tr ts k).addr) s.ts) 0 n
+    ++ downto (λ k. (tr ts k).inp ∷ []) 0 n
+    ++ cond (ltb 32 n) (index ts n) []
+    ++ ((s.ts * 16 + os) ∷ [])
+    ++ cond (eqb count 0) (cond (eqb n 256) 1 (n % 256) ∷ []) []
+    ++ ((cond fin 64 0 + count) ∷ [])
+
+-- The bytes of a node that starts at `start`, after the node at `last_addr`.
+abbrev pub node_bytes : ℕ → ℕ → Bool → ℕ → List Trans → List ℕ
+node_bytes last_addr start fin fo ts =
+  cond (not (eqb (length ts) 1) || fin) (any_bytes start fin fo ts)
+    (cond (eqb (tr ts 0).addr last_addr && eqb (tr ts 0).out 0) (next_bytes (tr ts 0).inp) (one_bytes start (tr ts 0)))
+
+-- ---- The registry
+
+abbrev pub fnv : ℕ → ℕ → ℕ
+fnv h x = bit_xor h x * 1099511628211 % 2 ^ 64
+
+unfoldable pub hash_trans : ℕ → List Trans → ℕ → ℕ
+hash_trans h ts zero = h
+hash_trans h ts (suc k) = fnv (fnv (fnv (hash_trans h ts k) (tr ts k).inp) (tr ts k).out) (tr ts k).addr
+
+-- The row of the registry for a node.
+abbrev pub row : Bool → ℕ → List Trans → ℕ
+row fin fo ts = hash_trans (fnv (fnv 14695981039346656037 (cond fin 1 0)) fo) ts (length ts) % rows
+
+-- Whether the first `k` transitions of the node at a header are these.
+unfoldable pub same_trans : List ℕ → Header → List Trans → ℕ → Bool
+same_trans bs h ts zero = true
+same_trans bs h ts (suc k) =
+  same_trans bs h ts k && eqb (input bs h k) (tr ts k).inp && eqb (output bs h k) (tr ts k).out
+    && elim (target bs h k) [ none ↦ false | some a ↦ eqb a (tr ts k).addr ]
+
+-- Whether the node at address `a` is this node.
+abbrev pub same : List ℕ → ℕ → Bool → ℕ → List Trans → Bool
+same bs a fin fo ts =
+  elim (decode bs a) [
+    none ↦ false
+  | some h ↦ cond h.final fin (not fin) && eqb h.final_out fo && eqb h.ntrans (length ts) && same_trans bs h ts (length ts) ]
+
+-- Writes a node, or finds an equal one, and gives the builder and the node's address. A final node with no
+-- transitions and output 0 is the node at address 0, and takes no bytes.
+abbrev pub compile : Builder → Bool → ℕ → List Trans → Builder × ℕ
+compile st fin fo ts =
+  cond (fin && eqb (length ts) 0 && eqb fo 0) (st, 0)
+    (let r : ℕ = row fin fo ts in
+     let c0 : ℕ = get_or st.registry (2 * r) 0 in
+     let c1 : ℕ = get_or st.registry (2 * r + 1) 0 in
+     cond (not (eqb c0 1) && same st.bytes c0 fin fo ts) (st, c0)
+       (cond (not (eqb c1 1) && same st.bytes c1 fin fo ts)
+         (record st { registry = set (set st.registry (2 * r) c1) (2 * r + 1) c0 }, c1)
+         (let bytes : List ℕ = st.bytes ++ node_bytes st.last_addr (length st.bytes) fin fo ts in
+          (record st {
+             bytes = bytes; last_addr = length bytes - 1;
+             registry = set (set st.registry (2 * r + 1) c0) (2 * r) (length bytes - 1) },
+           length bytes - 1))))
+
+-- ---- Freezing the unfinished nodes below a key's common prefix
+
+-- The top frame's transition to the next node gets address `a` and joins the finished ones.
+abbrev pub freeze_top : Builder → ℕ → Builder
+freeze_top st a =
+  let i : ℕ = length st.frames - 1 in
+  let f : Frame = frame st i in
+  cond f.has_last
+    (record st {
+       trans = st.trans ++ (record { inp = f.last_inp; out = f.last_out; addr = a } ∷ []);
+       frames = set st.frames i (record f { has_last = false }) })
+    st
+
+-- Writes the top frame, freezing its last transition first unless `a` is no address, and takes it away.
+abbrev pub pop_compile : Builder → ℕ → Builder × ℕ
+pop_compile st a =
+  let st1 : Builder = cond (eqb a 1) st (freeze_top st a) in
+  let f : Frame = frame st1 (length st1.frames - 1) in
+  let r : Builder × ℕ =
+    compile (record st1 { frames = take (length st1.frames - 1) st1.frames }) f.final f.final_out (drop f.start st1.trans) in
+  (record r.0 { trans = take f.start r.0.trans }, r.1)
+
+-- Writes the frames above frame `i`, the deepest first, and freezes the transition of frame `i` to them.
+unfoldable pub compile_from : ℕ → Builder → ℕ → ℕ → Builder
+compile_from zero st i a = freeze_top st a
+compile_from (suc fuel) st i a =
+  cond (ltb (i + 1) (length st.frames))
+    (let r : Builder × ℕ = pop_compile st a in compile_from fuel r.0 i r.1)
+    (freeze_top st a)
+
+abbrev pub freeze_from : Builder → ℕ → Builder
+freeze_from st i = compile_from (length st.frames) st i 1
+
+-- ---- The common prefix of the last key and the next one
+
+-- Adds `p` to the outputs of the transitions from `lo` on, `d` of them.
+unfoldable pub add_prefix_trans : List Trans → ℕ → ℕ → ℕ → List Trans
+add_prefix_trans ts p lo zero = ts
+add_prefix_trans ts p lo (suc d) =
+  add_prefix_trans (set ts lo (record (tr ts lo) { out = add64 p (tr ts lo).out })) p (suc lo) d
+
+-- Where the finished transitions of frame `j` end.
+abbrev pub frame_end : Builder → ℕ → ℕ
+frame_end st j = cond (ltb (j + 1) (length st.frames)) (frame st (j + 1)).start (length st.trans)
+
+-- Adds `p` to every output that leaves frame `j`: its final output, its finished transitions and its last one.
+abbrev pub add_output_prefix : Builder → ℕ → ℕ → Builder
+add_output_prefix st j p =
+  let f : Frame = frame st j in
+  cond (ltb j (length st.frames))
+    (record st {
+      frames = set st.frames j (record f {
+        final_out = cond f.final (add64 p f.final_out) f.final_out;
+        last_out = cond f.has_last (add64 p f.last_out) f.last_out });
+      trans = add_prefix_trans st.trans p f.start (frame_end st j - f.start) })
+    st
+
+-- Whether the key goes on along the last transition of frame `i`.
+abbrev pub prefix_goes : Builder → List ℕ → ℕ → Bool
+prefix_goes st key i = ltb i (length key) && (frame st i).has_last && eqb (frame st i).last_inp (get_or key i 0)
+
+-- On the last transition of frame `i`, the output that the key and the earlier keys share stays, and the rest moves
+-- one node down. Gives the builder and the part of the value that is left.
+abbrev pub prefix_step : Builder → ℕ → ℕ → Builder × ℕ
+prefix_step st i out =
+  let f : Frame = frame st i in
+  let common : ℕ = min f.last_out out in
+  let st1 : Builder = record st { frames = set st.frames i (record f { last_out = common }) } in
+  (cond (eqb (f.last_out - common) 0) st1 (add_output_prefix st1 (i + 1) (f.last_out - common)), out - common)
+
+-- Follows the key along the last transitions of the frames. Gives the builder, the length of the common prefix and
+-- the part of the value that is left.
+unfoldable pub common_prefix : ℕ → Builder → List ℕ → ℕ → ℕ → Builder × ℕ × ℕ
+common_prefix zero st key i out = (st, i, out)
+common_prefix (suc fuel) st key i out =
+  cond (prefix_goes st key i)
+    (let r : Builder × ℕ = prefix_step st i out in common_prefix fuel r.0 key (i + 1) r.1)
+    (st, i, out)
+
+abbrev pub prefix_of : Builder → List ℕ → ℕ → Builder × ℕ × ℕ
+prefix_of st key out = common_prefix (length key) st key 0 out
+
+-- ---- Adding the rest of a key
+
+-- A frame on top for each byte, with output 0, then a final one; their transitions start at `s`.
+unfoldable pub chain : List Frame → ℕ → List ℕ → List Frame
+chain fs s [] = fs ++ (record (empty_frame true) { start = s } ∷ [])
+chain fs s (b ∷ rest) = chain (fs ++ (record (empty_frame false) { start = s; has_last = true; last_inp = b } ∷ [])) s rest
+
+abbrev pub add_suffix : Builder → List ℕ → ℕ → Builder
+add_suffix st bs out =
+  cond (eqb (length bs) 0) st
+    (record st { frames = chain (set st.frames (length st.frames - 1)
+        (record (frame st (length st.frames - 1)) { has_last = true; last_inp = get_or bs 0 0; last_out = out }))
+        (length st.trans) (drop 1 bs) })
+
+abbrev pub insert_output : Builder → List ℕ → ℕ → Builder
+insert_output st key v =
+  cond (eqb (length key) 0)
+    (record st { len = 1; frames = set st.frames 0 (record (frame st 0) { final = true; final_out = v }) })
+    (let r : Builder × ℕ × ℕ = prefix_of st key v in
+     cond (eqb r.1 (length key)) r.0
+       (add_suffix (freeze_from (record r.0 { len = (r.0.len + 1) % 2 ^ 64 }) r.1) (drop r.1 key) r.2))
+
+-- ---- The order of keys
+
+unfoldable pub same_upto : List ℕ → List ℕ → ℕ → Bool
+same_upto xs ys zero = true
+same_upto xs ys (suc k) = same_upto xs ys k && eqb (get_or xs k 0) (get_or ys k 0)
+
+-- Whether two keys are equal.
+abbrev pub same_bytes : List ℕ → List ℕ → Bool
+same_bytes xs ys = eqb (length xs) (length ys) && same_upto xs ys (length xs)
+
+-- Whether `xs` comes before `ys` in the order of bytes, comparing from byte `k` on.
+unfoldable pub before_at : List ℕ → List ℕ → ℕ → ℕ → Bool
+before_at xs ys k zero = ltb (length xs) (length ys)
+before_at xs ys k (suc fuel) =
+  cond (ltb k (length xs) && ltb k (length ys))
+    (cond (eqb (get_or xs k 0) (get_or ys k 0)) (before_at xs ys (suc k) fuel) (ltb (get_or xs k 0) (get_or ys k 0)))
+    (ltb (length xs) (length ys))
+
+abbrev pub before : List ℕ → List ℕ → Bool
+before xs ys = before_at xs ys 0 (length xs)
+
+-- A map's builder refuses a key equal to the last one, and one that comes before it.
+abbrev pub insert : Builder → List ℕ → ℕ → Result Builder Error
+insert st key v =
+  cond st.has_last
+    (cond (same_bytes key st.last) (Err (DuplicateKey key))
+      (cond (before key st.last) (Err (OutOfOrder st.last key))
+        (Ok (insert_output (record st { last = key }) key v))))
+    (Ok (insert_output (record st { has_last = true; last = key }) key v))
+
+-- A set's builder takes a key equal to the last one again, and changes nothing.
+abbrev pub add : Builder → List ℕ → Result Builder Error
+add st key =
+  cond (st.has_last && before key st.last) (Err (OutOfOrder st.last key))
+    (Ok (insert_output (record st { has_last = true; last = key }) key 0))
+
+-- ---- The end
+
+-- Writes the remaining nodes, the root last, then the number of keys, the root's address and the checksum.
+abbrev pub finish : Builder → List ℕ
+finish st =
+  let st1 : Builder = freeze_from st 0 in
+  let f : Frame = frame st1 0 in
+  let r : Builder × ℕ =
+    compile (record st1 { frames = take 0 st1.frames }) f.final f.final_out (drop f.start st1.trans) in
+  let body : List ℕ = r.0.bytes ++ pack r.0.len 8 ++ pack r.1 8 in
+  body ++ pack (checksum body) 4
+
+-- What `insert` and `add` give back, and the builder after them: unchanged after an error.
+abbrev pub step : Builder → Result Builder Error → Result ⊤ Error × Builder
+step st = elim [ Ok st2 ↦ (Ok tt, st2) | Err e ↦ (Err e, st) ]

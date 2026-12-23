@@ -1,0 +1,91 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Sharing a suffix can't change what the bytes mean. When the builder's registry gives the address of a node that was
+-- written before, instead of writing the node again, the reader sees at that address exactly the node that was asked
+-- for: its finality, its final output, and the input, output and target of each transition.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Trans, compile, same, same_trans, tr
+from Rattle.fst.specs.Format use Header, decode, input, output, target
+from native.Bool use eqb
+from native.List use get_or, length, length-append
+from Rattle.fst.specs.Building use node_bytes, any_bytes, next_bytes, one_bytes, one_state, row
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The node at `a` reads as one that is final if `fin`, with final output `fo` and the transitions `ts`.
+abbrev pub Reads : List ℕ → ℕ → Bool → ℕ → List Trans → Type 0
+Reads bs a fin fo ts =
+  (h : Header) × (decode bs a ≡ some h) × (h.final ≡ fin) × (h.final_out ≡ fo) × (h.ntrans ≡ length ts)
+    × ((k : ℕ) → k < length ts →
+        (input bs h k ≡ (tr ts k).inp) × (output bs h k ≡ (tr ts k).out) × (target bs h k ≡ some (tr ts k).addr))
+
+-- The first `n` transitions are the same, one by one.
+pub same_trans_each : (bs : List ℕ) (h : Header) (ts : List Trans) (n : ℕ) → same_trans bs h ts n ≡ true
+  → (k : ℕ) → k < n →
+    (input bs h k ≡ (tr ts k).inp) × (output bs h k ≡ (tr ts k).out) × (target bs h k ≡ some (tr ts k).addr)
+unfolding same_trans
+same_trans_each bs h ts zero e k lt = absurd omega
+same_trans_each bs h ts (suc n) e k lt =
+  let rest : same_trans bs h ts n ≡ true = grind_qf (e) in
+  let here : (input bs h n ≡ (tr ts n).inp) × (output bs h n ≡ (tr ts n).out) × (target bs h n ≡ some (tr ts n).addr) =
+    grind_qf (e) in
+  let cases : (k < n) ⊎ (k ≡ n) = omega in
+  elim cases [
+    inl l ↦ same_trans_each bs h ts n rest k l
+  | inr q ↦
+      subst (λ j. (input bs h j ≡ (tr ts j).inp) × (output bs h j ≡ (tr ts j).out) × (target bs h j ≡ some (tr ts j).addr))
+        (sym q) here ]
+
+-- What `same` checks is what `Reads` says.
+pub same_reads : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → same bs a fin fo ts ≡ true
+  → Reads bs a fin fo ts
+same_reads bs a fin fo ts e = go (decode bs a) refl
+  where
+    go : (d : Option Header) → decode bs a ≡ d → Reads bs a fin fo ts
+    go none q = absurd (grind_qf (e, q))
+    go (some h) q =
+      let all : (cond h.final fin (not fin) && eqb h.final_out fo && eqb h.ntrans (length ts)
+                 && same_trans bs h ts (length ts)) ≡ true = grind_qf (e, q) in
+      ( h, q, grind_qf (all), grind_qf (all), grind_qf (all)
+      , same_trans_each bs h ts (length ts) (grind_qf (all)) )
+
+-- Every node takes at least one byte.
+pub node_bytes_some : (la start : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → 1 ≤ length (node_bytes la start fin fo ts)
+node_bytes_some la start fin fo ts = grind (length-append)
+
+-- When `compile` writes nothing, for a node that is not the empty final one, the address that it gives reads as the
+-- node it was given.
+pub compile_shares : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans)
+  → (fin && eqb (length ts) 0 && eqb fo 0) ≡ false → (compile st fin fo ts).0.bytes ≡ st.bytes
+  → Reads st.bytes (compile st fin fo ts).1 fin fo ts
+compile_shares st fin fo ts other kept =
+  go (not (eqb (get_or st.registry (2 * row fin fo ts) 0) 1)
+        && same st.bytes (get_or st.registry (2 * row fin fo ts) 0) fin fo ts) refl
+     (not (eqb (get_or st.registry (2 * row fin fo ts + 1) 0) 1)
+        && same st.bytes (get_or st.registry (2 * row fin fo ts + 1) 0) fin fo ts) refl
+  where
+    go : (b : Bool) → (not (eqb (get_or st.registry (2 * row fin fo ts) 0) 1)
+           && same st.bytes (get_or st.registry (2 * row fin fo ts) 0) fin fo ts) ≡ b
+      → (c : Bool) → (not (eqb (get_or st.registry (2 * row fin fo ts + 1) 0) 1)
+           && same st.bytes (get_or st.registry (2 * row fin fo ts + 1) 0) fin fo ts) ≡ c
+      → Reads st.bytes (compile st fin fo ts).1 fin fo ts
+    go true q c q2 =
+      let a : (compile st fin fo ts).1 ≡ get_or st.registry (2 * row fin fo ts) 0 = grind_qf (other, q) in
+      let sm : same st.bytes (get_or st.registry (2 * row fin fo ts) 0) fin fo ts ≡ true = grind_qf (q) in
+      subst (λ x. Reads st.bytes x fin fo ts) (sym a) (same_reads st.bytes (get_or st.registry (2 * row fin fo ts) 0) fin fo ts sm)
+    go false q true q2 =
+      let a : (compile st fin fo ts).1 ≡ get_or st.registry (2 * row fin fo ts + 1) 0 = grind_qf (other, q, q2) in
+      let sm : same st.bytes (get_or st.registry (2 * row fin fo ts + 1) 0) fin fo ts ≡ true = grind_qf (q2) in
+      subst (λ x. Reads st.bytes x fin fo ts) (sym a)
+        (same_reads st.bytes (get_or st.registry (2 * row fin fo ts + 1) 0) fin fo ts sm)
+    go false q false q2 =
+      let nb : List ℕ = node_bytes st.last_addr (length st.bytes) fin fo ts in
+      let grow : (compile st fin fo ts).0.bytes ≡ st.bytes ++ nb = grind_qf (other, q, q2) in
+      let same_len : length (st.bytes ++ nb) ≡ length st.bytes = ap length (sym grow ∙ kept) in
+      absurd (omega (same_len, length-append st.bytes nb, node_bytes_some st.last_addr (length st.bytes) fin fo ts))
+

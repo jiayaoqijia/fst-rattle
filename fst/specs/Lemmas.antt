@@ -1,0 +1,10 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows for callers. `Opening`: a buffer that opens is of version 3 and has room for its header and footer.
+-- `Order`: a stream gives each key within its bounds and after the key before it. `Sharing`: a node that the
+-- registry shares reads as the node that was asked for.
+
+pub mod Opening
+pub mod Order
+pub mod Sharing

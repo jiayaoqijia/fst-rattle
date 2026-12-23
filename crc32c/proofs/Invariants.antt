@@ -1,0 +1,18 @@
+-- Copyright 2026 The snap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.crc32c.crate.given {𝓁} as asked_for
+from Rattle.crc32c.specs use register
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub crc32-register : asked_for.crc32-register-given
+crc32-register = record {
+  loop-rest = λ now. register now.crc now.rest.now ≡ register now.args.crc now.bytes.now;
+  loop-rest-measure = λ now. length now.rest;
+  loop-byte = λ now. register now.crc now.byte-iterator ≡ register now.args.crc now.bytes.now;
+}

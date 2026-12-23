@@ -1,0 +1,152 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys in order. `seek` finds the smallest key at or after a bound, the way the crate's streams go through the
+-- transducer: down along the bound as far as it goes, then back up to the deepest node with a transition whose input
+-- is larger than the bound's byte there, then down along the smallest inputs to a final node. A stream asks `seek`
+-- for the key after the last one, and stops at its upper bound. Walking down, the reader only follows a transition to
+-- the empty node or to a node written before this one, so every walk ends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use before, same_bytes
+from Rattle.fst.specs.Format use Header, decode, find_input, input, output, target
+from Rattle.fst.specs.Reading use Fst, add64
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- One step down
+
+-- A transition followed: its output, and the address and header of the node it leads to.
+pub record Edge : Type 0 where
+  pub out : ℕ
+  pub addr : ℕ
+  pub node : Header
+
+-- Follows transition `i` of `h`, if it leads to the empty node or to a node before `h`, and that node reads.
+abbrev pub follow : List ℕ → Header → ℕ → Option Edge
+follow bs h i =
+  elim (target bs h i) [
+    none ↦ none
+  | some a ↦
+      cond (eqb a 0 || ltb a h.addr)
+        (elim (decode bs a) [ none ↦ none | some h2 ↦ some (record { out = output bs h i; addr = a; node = h2 }) ])
+        none ]
+
+-- Whether an input is above the bound: any input is, if there is none.
+abbrev pub above_bound : Option ℕ → ℕ → Bool
+above_bound bnd c = elim bnd [ none ↦ true | some b ↦ ltb b c ]
+
+-- Among the first `k` transitions of `h`, the one with the smallest input above the bound; the first one of equal
+-- inputs.
+unfoldable pub best : List ℕ → Header → Option ℕ → ℕ → Option ℕ
+best bs h bnd zero = none
+best bs h bnd (suc k) =
+  cond (above_bound bnd (input bs h k))
+    (elim (best bs h bnd k) [ none ↦ some k | some j ↦ cond (ltb (input bs h k) (input bs h j)) (some k) (some j) ])
+    (best bs h bnd k)
+
+abbrev pub above : List ℕ → Header → Option ℕ → Option ℕ
+above bs h bnd = best bs h bnd h.ntrans
+
+-- ---- Down along the smallest inputs
+
+-- From `h`, with `acc` added so far and `key` read so far, the first final node along the smallest inputs, in at
+-- most `fuel` steps.
+unfoldable pub complete : List ℕ → Header → ℕ → List ℕ → ℕ → Option (List ℕ × ℕ)
+complete bs h acc key zero = none
+complete bs h acc key (suc fuel) =
+  cond h.final (some (key, add64 acc h.final_out))
+    (elim (above bs h none) [
+       none ↦ none
+     | some i ↦ elim (follow bs h i) [
+         none ↦ none
+       | some x ↦ complete bs x.node (add64 acc x.out) (key ++ (input bs h i ∷ [])) fuel ] ])
+
+-- ---- Down along the bound
+
+-- The address and the output so far at each depth, from depth `d`, while the bound `lo` goes on.
+unfoldable pub descend : List ℕ → ℕ → Header → ℕ → List ℕ → ℕ → ℕ → List (ℕ × ℕ)
+descend bs a h acc lo d zero = (a, acc) ∷ []
+descend bs a h acc lo d (suc fuel) =
+  (a, acc) ∷ cond (ltb d (length lo))
+    (elim (find_input bs h (get_or lo d 0)) [
+       none ↦ []
+     | some i ↦ elim (follow bs h i) [
+         none ↦ []
+       | some x ↦ descend bs x.addr x.node (add64 acc x.out) lo (suc d) fuel ] ])
+    []
+
+-- ---- Back up
+
+abbrev pub no_step : ℕ × ℕ
+no_step = (0, 0)
+
+-- The bound at depth `d`: the byte of `lo` there, or none past its end.
+abbrev pub bound_at : List ℕ → ℕ → Option ℕ
+bound_at lo d = cond (not (eqb d (length lo))) (some (get_or lo d 0)) none
+
+-- Tries the depths below `n`, the deepest first: at the first one with an input above the bound, goes down from there
+-- along the smallest inputs.
+unfoldable pub back : List ℕ → List ℕ → List (ℕ × ℕ) → ℕ → Option (List ℕ × ℕ)
+back bs lo st zero = none
+back bs lo st (suc d) =
+  let e : ℕ × ℕ = get_or st d no_step in
+  elim (decode bs e.0) [
+    none ↦ none
+  | some h ↦ elim (above bs h (bound_at lo d)) [
+      none ↦ back bs lo st d
+    | some i ↦ elim (follow bs h i) [
+        none ↦ none
+      | some x ↦ complete bs x.node (add64 e.1 x.out) (take d lo ++ (input bs h i ∷ [])) (length bs + 1) ] ] ]
+
+-- After going down along `lo`: `lo` itself if it is a key and may be given, else the next key after it.
+abbrev pub seek_from : List ℕ → List ℕ → Bool → List (ℕ × ℕ) → Option (List ℕ × ℕ)
+seek_from bs lo incl st =
+  let e : ℕ × ℕ = get_or st (length st - 1) no_step in
+  cond (eqb (length st - 1) (length lo) && incl)
+    (elim (decode bs e.0) [
+       none ↦ none
+     | some h ↦ cond h.final (some (lo, add64 e.1 h.final_out)) (back bs lo st (length st)) ])
+    (back bs lo st (length st))
+
+-- The smallest key at or after `lo` (after it if `incl` is false), and its value.
+abbrev pub seek : List ℕ → ℕ → List ℕ → Bool → Option (List ℕ × ℕ)
+seek bs root lo incl =
+  elim (decode bs root) [ none ↦ none | some h ↦ seek_from bs lo incl (descend bs root h 0 lo 0 (length lo)) ]
+
+-- ---- Streams
+
+-- Where a stream stands: the last key or the lower bound, whether that one may still be given, the upper bound, and
+-- whether the stream ended.
+pub record Cursor : Type 0 where
+  pub lo : List ℕ
+  pub lo_incl : Bool
+  pub hi : List ℕ
+  pub has_hi : Bool
+  pub hi_incl : Bool
+  pub done : Bool
+
+-- Whether a key is below the upper bound.
+abbrev pub below_hi : Cursor → List ℕ → Bool
+below_hi c k = not c.has_hi || before k c.hi || (c.hi_incl && same_bytes k c.hi)
+
+-- Whether a key may come after the cursor: at or after the lower bound, or after the last key.
+abbrev pub after_lo : Cursor → List ℕ → Bool
+after_lo c k = cond c.lo_incl (not (before k c.lo)) (before c.lo k)
+
+-- The next pair of a stream, and where it stands then.
+abbrev pub next : Fst → Cursor → Option (List ℕ × ℕ) × Cursor
+next m c =
+  cond c.done (none, c)
+    (elim (seek m.bytes m.root c.lo c.lo_incl) [
+       none ↦ (none, record c { done = true })
+     | some r ↦
+         cond (below_hi c r.0 && after_lo c r.0) (some r, record c { lo = r.0; lo_incl = false })
+           (none, record c { done = true }) ])
+
+abbrev pub everything : Cursor
+everything = record { lo = []; lo_incl = true; hi = []; has_hi = false; hi_incl = false; done = false }

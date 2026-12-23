@@ -1,0 +1,92 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One step of each recursive spec of the streams, in the form that the code's loops reach.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Format use Header, decode, find_input, input
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.specs.Streams use Edge, above, above_bound, back, best, bound_at, complete, descend, follow, no_step
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_elem?-eq-none, get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub best-zero : (bs : List ℕ) (h : Header) (bnd : Option ℕ) → best bs h bnd 0 ≡ none
+unfolding best
+best-zero bs h bnd = refl
+
+pub best-step : (bs : List ℕ) (h : Header) (bnd : Option ℕ) (k : ℕ)
+    → best bs h bnd (k + 1)
+      ≡ cond (above_bound bnd (input bs h k))
+          (elim (best bs h bnd k) [ none ↦ some k | some j ↦ cond (ltb (input bs h k) (input bs h j)) (some k) (some j) ])
+          (best bs h bnd k)
+unfolding best
+best-step bs h bnd k = let next : k + 1 ≡ suc k = omega in ap (best bs h bnd) next
+
+pub complete-zero : (bs : List ℕ) (h : Header) (acc : ℕ) (key : List ℕ) → complete bs h acc key 0 ≡ none
+unfolding complete
+complete-zero bs h acc key = refl
+
+pub complete-final : (bs : List ℕ) (h : Header) (acc : ℕ) (key : List ℕ) (f : ℕ) → h.final ≡ true
+    → complete bs h acc key (f + 1) ≡ some (key, add64 acc h.final_out)
+unfolding complete
+complete-final bs h acc key f fin = let next : f + 1 ≡ suc f = omega in ap (complete bs h acc key) next ∙ rw fin refl
+
+pub complete-step : (bs : List ℕ) (h : Header) (acc : ℕ) (key : List ℕ) (f : ℕ)
+    → complete bs h acc key (f + 1)
+      ≡ cond h.final (some (key, add64 acc h.final_out))
+          (elim (above bs h none) [
+             none ↦ none
+           | some i ↦ elim (follow bs h i) [
+               none ↦ none
+             | some x ↦ complete bs x.node (add64 acc x.out) (key ++ (input bs h i ∷ [])) f ] ])
+unfolding complete
+complete-step bs h acc key f = let next : f + 1 ≡ suc f = omega in ap (complete bs h acc key) next
+
+pub descend-end : (bs : List ℕ) (a : ℕ) (h : Header) (acc : ℕ) (lo : List ℕ) (d : ℕ) → length lo ≤ d
+    → descend bs a h acc lo d (length lo - d) ≡ (a, acc) ∷ []
+unfolding descend
+descend-end bs a h acc lo d le = let e : length lo - d ≡ 0 = omega in ap (descend bs a h acc lo d) e
+
+pub descend-step : (bs : List ℕ) (a : ℕ) (h : Header) (acc : ℕ) (lo : List ℕ) (d : ℕ) → d < length lo
+    → descend bs a h acc lo d (length lo - d)
+      ≡ (a, acc) ∷ elim (find_input bs h (get_or lo d 0)) [
+            none ↦ []
+          | some i ↦ elim (follow bs h i) [
+              none ↦ []
+            | some x ↦ descend bs x.addr x.node (add64 acc x.out) lo (d + 1) (length lo - (d + 1)) ] ]
+unfolding descend
+descend-step bs a h acc lo d lt =
+  let e : length lo - d ≡ suc (length lo - (d + 1)) = omega in
+  let t : ltb d (length lo) ≡ true = grind lt in
+  let s : suc d ≡ d + 1 = omega in
+  ap (descend bs a h acc lo d) e ∙ rw (t, s) refl
+
+pub back-step : (bs lo : List ℕ) (st : List (ℕ × ℕ)) (d : ℕ)
+    → back bs lo st (d + 1)
+      ≡ elim (decode bs (get_or st d no_step).0) [
+          none ↦ none
+        | some h ↦ elim (above bs h (bound_at lo d)) [
+            none ↦ back bs lo st d
+          | some i ↦ elim (follow bs h i) [
+              none ↦ none
+            | some x ↦ complete bs x.node (add64 (get_or st d no_step).1 x.out) (take d lo ++ (input bs h i ∷ []))
+                (length bs + 1) ] ] ]
+unfolding back
+back-step bs lo st d = let next : d + 1 ≡ suc d = omega in ap (back bs lo st) next
+
+pub back-zero : (bs lo : List ℕ) (st : List (ℕ × ℕ)) → back bs lo st 0 ≡ none
+unfolding back
+back-zero bs lo st = refl
+
+take-suc {ℓ} : {A : Type ℓ} (a : List A) (k : ℕ) (e : A) → get_elem? a k ≡ some e → take (suc k) a ≡ take k a ++ (e ∷ [])
+take-suc {A = A} [] k e h = absurd (cc (get_elem?-eq-none {A = A} [] {n = k} (omega), h))
+take-suc (x ∷ xs) zero e h = ap (λ y. y ∷ []) (cc h)
+take-suc (x ∷ xs) (suc k) e h = ap (λ l. x ∷ l) (take-suc xs k e h)
+
+pub take-step {ℓ} : {A : Type ℓ} (a : List A) (k : ℕ) (e : A) → get_elem? a k ≡ some e
+    → take (k + 1) a ≡ take k a ++ (e ∷ [])
+take-step a k e h = let next : k + 1 ≡ suc k = omega in ap (λ n. take n a) next ∙ take-suc a k e h

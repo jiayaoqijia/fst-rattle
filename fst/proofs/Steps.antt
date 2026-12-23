@@ -1,0 +1,243 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One step of each recursive spec of the builder, in the form `f (k + 1)` that the code's loops reach.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use
+    Builder, Frame, Sizes, Trans, add_prefix_trans, common_prefix, compile, compile_from, frame, freeze_top,
+    pop_compile, prefix_goes, prefix_step, before_at, chain, empty_frame, delta, downto, fnv, hash_trans, index, pack, pack_size, same_trans,
+    same_upto, sizes, tr
+from Rattle.fst.specs.Format use Header, input, output, target
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, length-set, length-take, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub pack-zero : (v : ℕ) → pack v 0 ≡ []
+unfolding pack
+pack-zero v = refl
+
+pub pack-step : (v k : ℕ) → pack v (k + 1) ≡ pack v k ++ ((v / 2 ^ (8 * k) % 256) ∷ [])
+unfolding pack
+pack-step v k = let next : k + 1 ≡ suc k = omega in ap (pack v) next
+
+pub downto-zero : (f : ℕ → List ℕ) (lo : ℕ) → downto f lo 0 ≡ []
+unfolding downto
+downto-zero f lo = refl
+
+pub downto-step : (f : ℕ → List ℕ) (lo d : ℕ) → downto f lo (d + 1) ≡ downto f (lo + 1) d ++ f lo
+unfolding downto
+downto-step f lo d =
+  let next : d + 1 ≡ suc d = omega in
+  let lnext : lo + 1 ≡ suc lo = omega in
+  ap (downto f lo) next ∙ ap (λ l. downto f l d ++ f lo) (sym lnext)
+
+pub sizes-zero : (start fo : ℕ) (ts : List Trans)
+    → sizes start fo ts 0 ≡ record { ts = 0; os = pack_size fo; any = not (eqb fo 0) }
+unfolding sizes
+sizes-zero start fo ts = refl
+
+pub sizes-step : (start fo : ℕ) (ts : List Trans) (k : ℕ)
+    → sizes start fo ts (k + 1)
+      ≡ record {
+          ts = max (sizes start fo ts k).ts (pack_size (delta start (tr ts k).addr));
+          os = max (sizes start fo ts k).os (pack_size (tr ts k).out);
+          any = (sizes start fo ts k).any || not (eqb (tr ts k).out 0) }
+unfolding sizes
+sizes-step start fo ts k = let next : k + 1 ≡ suc k = omega in ap (sizes start fo ts) next
+
+pub index-zero : (ts : List Trans) → index ts 0 ≡ replicate 256 255
+unfolding index
+index-zero ts = refl
+
+pub index-step : (ts : List Trans) (k : ℕ) → index ts (k + 1) ≡ set (index ts k) (tr ts k).inp (k % 256)
+unfolding index
+index-step ts k = let next : k + 1 ≡ suc k = omega in ap (index ts) next
+
+pub hash-zero : (h : ℕ) (ts : List Trans) → hash_trans h ts 0 ≡ h
+unfolding hash_trans
+hash-zero h ts = refl
+
+pub hash-step : (h : ℕ) (ts : List Trans) (k : ℕ)
+    → hash_trans h ts (k + 1) ≡ fnv (fnv (fnv (hash_trans h ts k) (tr ts k).inp) (tr ts k).out) (tr ts k).addr
+unfolding hash_trans
+hash-step h ts k = let next : k + 1 ≡ suc k = omega in ap (hash_trans h ts) next
+
+pub same_trans-zero : (bs : List ℕ) (h : Header) (ts : List Trans) → same_trans bs h ts 0 ≡ true
+unfolding same_trans
+same_trans-zero bs h ts = refl
+
+pub same_trans-step : (bs : List ℕ) (h : Header) (ts : List Trans) (k : ℕ)
+    → same_trans bs h ts (k + 1)
+      ≡ (same_trans bs h ts k && eqb (input bs h k) (tr ts k).inp && eqb (output bs h k) (tr ts k).out
+         && elim (target bs h k) [ none ↦ false | some a ↦ eqb a (tr ts k).addr ])
+unfolding same_trans
+same_trans-step bs h ts k = let next : k + 1 ≡ suc k = omega in ap (same_trans bs h ts) next
+
+pub same_upto-zero : (xs ys : List ℕ) → same_upto xs ys 0 ≡ true
+unfolding same_upto
+same_upto-zero xs ys = refl
+
+pub same_upto-step : (xs ys : List ℕ) (k : ℕ)
+    → same_upto xs ys (k + 1) ≡ (same_upto xs ys k && eqb (get_or xs k 0) (get_or ys k 0))
+unfolding same_upto
+same_upto-step xs ys k = let next : k + 1 ≡ suc k = omega in ap (same_upto xs ys) next
+
+pub add_prefix-zero : (ts : List Trans) (p lo : ℕ) → add_prefix_trans ts p lo 0 ≡ ts
+unfolding add_prefix_trans
+add_prefix-zero ts p lo = refl
+
+pub add_prefix-step : (ts : List Trans) (p lo d : ℕ)
+    → add_prefix_trans ts p lo (d + 1)
+      ≡ add_prefix_trans (set ts lo (record (tr ts lo) { out = add64 p (tr ts lo).out })) p (lo + 1) d
+unfolding add_prefix_trans
+add_prefix-step ts p lo d =
+  let next : d + 1 ≡ suc d = omega in
+  let lnext : lo + 1 ≡ suc lo = omega in
+  ap (add_prefix_trans ts p lo) next
+    ∙ ap (λ l. add_prefix_trans (set ts lo (record (tr ts lo) { out = add64 p (tr ts lo).out })) p l d) (sym lnext)
+
+pub before_at-zero : (xs ys : List ℕ) (k : ℕ) → before_at xs ys k 0 ≡ ltb (length xs) (length ys)
+unfolding before_at
+before_at-zero xs ys k = refl
+
+pub before_at-step : (xs ys : List ℕ) (k fuel : ℕ)
+    → before_at xs ys k (fuel + 1)
+      ≡ cond (ltb k (length xs) && ltb k (length ys))
+          (cond (eqb (get_or xs k 0) (get_or ys k 0)) (before_at xs ys (k + 1) fuel) (ltb (get_or xs k 0) (get_or ys k 0)))
+          (ltb (length xs) (length ys))
+unfolding before_at
+before_at-step xs ys k fuel =
+  let next : fuel + 1 ≡ suc fuel = omega in
+  let knext : k + 1 ≡ suc k = omega in
+  ap (before_at xs ys k) next
+    ∙ ap (λ j. cond (ltb k (length xs) && ltb k (length ys))
+          (cond (eqb (get_or xs k 0) (get_or ys k 0)) (before_at xs ys j fuel) (ltb (get_or xs k 0) (get_or ys k 0)))
+          (ltb (length xs) (length ys))) (sym knext)
+
+pub chain-nil : (fs : List Frame) (s : ℕ) → chain fs s [] ≡ fs ++ (record (empty_frame true) { start = s } ∷ [])
+unfolding chain
+chain-nil fs s = refl
+
+pub chain-cons : (fs : List Frame) (s b : ℕ) (rest : List ℕ)
+    → chain fs s (b ∷ rest) ≡ chain (fs ++ (record (empty_frame false) { start = s; has_last = true; last_inp = b } ∷ [])) s rest
+unfolding chain
+chain-cons fs s b rest = refl
+
+-- An element at the end of one list is the first one of what follows.
+pub snoc-cons {ℓ} : {A : Type ℓ} (v : List A) (x : A) (r : List A) → (v ++ (x ∷ [])) ++ r ≡ v ++ (x ∷ r)
+snoc-cons v x r = append_assoc v (x ∷ []) r
+
+replicate-suc {ℓ} : {A : Type ℓ} (n : ℕ) (a : A) → replicate (suc n) a ≡ replicate n a ++ (a ∷ [])
+unfolding replicate
+replicate-suc zero a = refl
+replicate-suc (suc n) a = ap (λ l. a ∷ l) (replicate-suc n a)
+
+pub replicate-step {ℓ} : {A : Type ℓ} (n : ℕ) (a : A) → replicate (n + 1) a ≡ replicate n a ++ (a ∷ [])
+replicate-step n a = let next : n + 1 ≡ suc n = omega in ap (λ m. replicate m a) next ∙ replicate-suc n a
+
+pub replicate-zero {ℓ} : {A : Type ℓ} (a : A) → replicate 0 a ≡ []
+unfolding replicate
+replicate-zero a = refl
+
+-- A loop that writes `f k` for `k` from the top down, one more step.
+pub down-step : (f : ℕ → List ℕ) (w0 w : List ℕ) (n k kr : ℕ) (x : List ℕ) → kr ≡ k - 1 → 0 < k → k ≤ n
+    → w ≡ w0 ++ downto f k (n - k) → x ≡ f kr → w ++ x ≡ w0 ++ downto f kr (n - kr)
+down-step f w0 w n k kr x hk pos le hw hx =
+  let e1 : n - kr ≡ (n - k) + 1 = omega in
+  let e2 : kr + 1 ≡ k = omega in
+  ap (λ l. l ++ x) hw ∙ append_assoc w0 (downto f k (n - k)) x
+    ∙ ap (λ l. w0 ++ (downto f k (n - k) ++ l)) hx
+    ∙ ap (λ j. w0 ++ (downto f j (n - k) ++ f kr)) (sym e2)
+    ∙ ap (λ l. w0 ++ l) (sym (downto-step f kr (n - k)))
+    ∙ ap (λ m. w0 ++ downto f kr m) (sym e1)
+
+pub before_at-next : (xs ys : List ℕ) (k : ℕ) → k < length xs
+    → before_at xs ys k (length xs - k)
+      ≡ cond (ltb k (length xs) && ltb k (length ys))
+          (cond (eqb (get_or xs k 0) (get_or ys k 0)) (before_at xs ys (k + 1) (length xs - (k + 1)))
+            (ltb (get_or xs k 0) (get_or ys k 0)))
+          (ltb (length xs) (length ys))
+before_at-next xs ys k lt =
+  let e : length xs - k ≡ (length xs - (k + 1)) + 1 = omega in
+  ap (before_at xs ys k) e ∙ before_at-step xs ys k (length xs - (k + 1))
+
+pub before_at-end : (xs ys : List ℕ) (k : ℕ) → length xs ≤ k → before_at xs ys k (length xs - k) ≡ ltb (length xs) (length ys)
+before_at-end xs ys k le = let e : length xs - k ≡ 0 = omega in ap (before_at xs ys k) e ∙ before_at-zero xs ys k
+
+pub add_prefix-next : (ts : List Trans) (p k hi : ℕ) → k < hi
+    → add_prefix_trans ts p k (hi - k)
+      ≡ add_prefix_trans (set ts k (record (tr ts k) { out = add64 p (tr ts k).out })) p (k + 1) (hi - (k + 1))
+add_prefix-next ts p k hi lt =
+  let e : hi - k ≡ (hi - (k + 1)) + 1 = omega in
+  ap (add_prefix_trans ts p k) e ∙ add_prefix-step ts p k (hi - (k + 1))
+
+abbrev pub mk_sizes : ℕ → ℕ → Bool → Sizes
+mk_sizes t o y = record { ts = t; os = o; any = y }
+
+pub sizes-ext : (t1 t2 o1 o2 : ℕ) (y1 y2 : Bool) → t1 ≡ t2 → o1 ≡ o2 → y1 ≡ y2 → mk_sizes t1 o1 y1 ≡ mk_sizes t2 o2 y2
+sizes-ext t1 t2 o1 o2 y1 y2 p q r = rw (p, q, r) refl
+
+abbrev pub mk_trans : ℕ → ℕ → ℕ → Trans
+mk_trans i o a = record { inp = i; out = o; addr = a }
+
+pub common_prefix-go : (st : Builder) (key : List ℕ) (i out : ℕ) → prefix_goes st key i ≡ true
+    → common_prefix (length key - i) st key i out
+      ≡ common_prefix (length key - (i + 1)) (prefix_step st i out).0 key (i + 1) (prefix_step st i out).1
+unfolding common_prefix
+common_prefix-go st key i out go =
+  let lt : i < length key = grind go in
+  let e : length key - i ≡ suc (length key - (i + 1)) = omega in
+  ap (λ n. common_prefix n st key i out) e ∙ rw go refl
+
+pub common_prefix-stop : (n : ℕ) (st : Builder) (key : List ℕ) (i out : ℕ) → prefix_goes st key i ≡ false
+    → common_prefix n st key i out ≡ (st, i, out)
+unfolding common_prefix
+common_prefix-stop zero st key i out stop = refl
+common_prefix-stop (suc n) st key i out stop = rw stop refl
+
+pub compile-frames : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans) → (compile st fin fo ts).0.frames ≡ st.frames
+compile-frames st fin fo ts = grind_qf
+
+pub freeze_top-len : (st : Builder) (a : ℕ) → length (freeze_top st a).frames ≡ length st.frames
+freeze_top-len st a = grind_qf (length-set st.frames (length st.frames - 1)
+  (record (frame st (length st.frames - 1)) { has_last = false }))
+
+pub pop-len : (st : Builder) (a : ℕ) → length (pop_compile st a).0.frames ≡ length st.frames - 1
+pop-len st a =
+  let st1 : Builder = cond (eqb a 1) st (freeze_top st a) in
+  let l1 : length st1.frames ≡ length st.frames = grind_qf (freeze_top-len st a) in
+  let f : Frame = frame st1 (length st1.frames - 1) in
+  let c = compile-frames (record st1 { frames = take (length st1.frames - 1) st1.frames }) f.final f.final_out
+            (drop f.start st1.trans) in
+  ap length c ∙ length-take (length st1.frames - 1) st1.frames ∙ omega (l1)
+
+pub compile_from-go : (st : Builder) (i a : ℕ) → i + 1 < length st.frames
+    → compile_from (length st.frames) st i a
+      ≡ compile_from (length (pop_compile st a).0.frames) (pop_compile st a).0 i (pop_compile st a).1
+unfolding compile_from
+compile_from-go st i a lt =
+  let m : ℕ = length st.frames - 1 in
+  let e : length st.frames ≡ suc m = omega in
+  let t : ltb (i + 1) (length st.frames) ≡ true = grind lt in
+  ap (λ n. compile_from n st i a) e ∙ rw t (ap (λ n. compile_from n (pop_compile st a).0 i (pop_compile st a).1)
+    (sym (pop-len st a)))
+
+pub compile_from-stop : (n : ℕ) (st : Builder) (i a : ℕ) → length st.frames ≤ i + 1
+    → compile_from n st i a ≡ freeze_top st a
+unfolding compile_from
+compile_from-stop zero st i a le = refl
+compile_from-stop (suc n) st i a le = let t : ltb (i + 1) (length st.frames) ≡ false = grind le in rw t refl
+
+abbrev pub found_of : Option ℕ → ℕ → Bool
+found_of o ad = elim o [ none ↦ false | some x ↦ eqb x ad ]
+
+pub same_trans-next : (bs : List ℕ) (h : Header) (ts : List Trans) (k kr : ℕ) → kr ≡ k + 1
+    → same_trans bs h ts kr
+      ≡ (same_trans bs h ts k && eqb (input bs h k) (tr ts k).inp && eqb (output bs h k) (tr ts k).out
+         && found_of (target bs h k) (tr ts k).addr)
+same_trans-next bs h ts k kr e = ap (same_trans bs h ts) e ∙ same_trans-step bs h ts k

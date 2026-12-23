@@ -1,0 +1,175 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the bytes of a node stand for: the reader's view of format 3 of the crate `fst`. A node is read from its last
+-- byte, its address, downwards. Every offset is checked, so a node that would reach below the start of the buffer, or
+-- that names sizes the format has no room for, reads as nothing.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Bytes
+
+-- Byte `i` of the buffer, and 0 past its end.
+abbrev pub at : List ℕ → ℕ → ℕ
+at bs i = get_or bs i 0
+
+-- The number in the `n` bytes from `i` on, the least significant byte first.
+unfoldable pub unpack : List ℕ → ℕ → ℕ → ℕ
+unpack bs i zero = 0
+unpack bs i (suc n) = unpack bs i n + at bs (i + n) * 256 ^ n
+
+-- The 63 inputs that a node can name in its state byte, by the index that it stores there, from 1 on.
+abbrev pub common_inputs : List ℕ
+common_inputs =
+  [ 116, 101, 47, 111, 97, 115, 114, 105, 112, 99, 110, 119, 46, 104, 108, 109, 45, 100, 117, 48, 49, 50, 103, 61, 58,
+    98, 102, 51, 121, 53, 38, 95, 52, 118, 57, 54, 55, 56, 107, 37, 63, 120, 67, 68, 65, 83, 70, 73, 66, 69, 106, 80,
+    84, 122, 82, 78, 77, 43, 76, 79, 113, 72, 71 ]
+
+abbrev pub common_input : ℕ → ℕ
+common_input c = at common_inputs (c - 1)
+
+-- ---- The header of a node
+
+-- `kind` is 0 for one transition to the node written just before, with output 0; 1 for one transition; 2 for any
+-- number of transitions; 3 for the node at address 0, which is final, with output 0 and no transitions. `common` is
+-- the index of the input in the state byte (kinds 0 and 1), 0 if the input has a byte of its own. `skip` is the
+-- number of bytes between the state byte and what follows: that input byte, or the byte with the number of
+-- transitions. `end` is the address of the node's first byte.
+pub record Header : Type 0 where
+  pub kind : ℕ
+  pub addr : ℕ
+  pub common : ℕ
+  pub final : Bool
+  pub ntrans : ℕ
+  pub skip : ℕ
+  pub tsize : ℕ
+  pub osize : ℕ
+  pub end : ℕ
+  pub final_out : ℕ
+
+abbrev pub empty_final : Header
+empty_final = record {
+  kind = 3; addr = 0; common = 0; final = true; ntrans = 0; skip = 0; tsize = 0; osize = 0; end = 0; final_out = 0 }
+
+-- The bytes of the index of a node with more than 32 transitions.
+abbrev pub index_size : ℕ → ℕ
+index_size n = cond (ltb 32 n) 256 0
+
+-- Kind 0: the state byte holds the input, or 0 and the input stands below it.
+abbrev pub next_node : List ℕ → ℕ → ℕ → Option Header
+next_node bs a c =
+  let skip : ℕ = cond (eqb c 0) 1 0 in
+  cond (leb (skip + 1) a)
+    (some (record {
+      kind = 0; addr = a; common = c; final = false; ntrans = 1; skip = skip; tsize = 0; osize = 0; end = a - skip;
+      final_out = 0 }))
+    none
+
+-- Kind 1: below the input, a byte with the sizes of the address and the output, then the address and the output.
+abbrev pub one_node : List ℕ → ℕ → ℕ → Option Header
+one_node bs a c =
+  let skip : ℕ = cond (eqb c 0) 1 0 in
+  let sizes : ℕ = at bs (a - skip - 1) in
+  let ts : ℕ = sizes / 16 in
+  let os : ℕ = sizes % 16 in
+  cond (leb 1 ts && leb ts 8 && leb os 8 && leb (skip + 1 + ts + os) a)
+    (some (record {
+      kind = 1; addr = a; common = c; final = false; ntrans = 1; skip = skip; tsize = ts; osize = os;
+      end = a - (skip + 1 + ts + os); final_out = 0 }))
+    none
+
+-- The number of transitions of a node of kind 2, from its state byte, or from the byte below it if that holds 0.
+abbrev pub any_count : List ℕ → ℕ → ℕ → ℕ
+any_count bs a s = cond (eqb s 0) (cond (eqb (at bs (a - 1)) 1) 256 (at bs (a - 1))) s
+
+-- Kind 2: inputs, addresses and outputs in three arrays, the first transition nearest the state byte.
+abbrev pub any_node : List ℕ → ℕ → ℕ → Option Header
+any_node bs a v =
+  let fin : Bool = eqb (v / 64) 1 in
+  let s : ℕ = v % 64 in
+  let skip : ℕ = cond (eqb s 0) 1 0 in
+  let n : ℕ = any_count bs a s in
+  let sizes : ℕ = at bs (a - skip - 1) in
+  let ts : ℕ = sizes / 16 in
+  let os : ℕ = sizes % 16 in
+  let need : ℕ = skip + 1 + index_size n + n + n * ts + n * os + cond fin os 0 in
+  cond (leb ts 8 && leb os 8 && (eqb n 0 || leb 1 ts) && leb (skip + 1) a && leb need a)
+    (some (record {
+      kind = 2; addr = a; common = 0; final = fin; ntrans = n; skip = skip; tsize = ts; osize = os; end = a - need;
+      final_out = cond (fin && not (eqb os 0)) (unpack bs (a - need) os) 0 }))
+    none
+
+-- The node whose state byte is at `a`, if its bytes fit in the buffer.
+unfoldable pub decode : List ℕ → ℕ → Option Header
+decode bs a =
+  cond (eqb a 0) (some empty_final)
+    (cond (ltb a (length bs))
+      (cond (eqb (at bs a / 64) 3) (next_node bs a (at bs a % 64))
+        (cond (eqb (at bs a / 64) 2) (one_node bs a (at bs a % 64)) (any_node bs a (at bs a))))
+      none)
+
+-- ---- Transitions
+
+-- The input of transition `i`.
+unfoldable pub input : List ℕ → Header → ℕ → ℕ
+input bs h i =
+  cond (ltb h.kind 2)
+    (cond (eqb h.common 0) (at bs (h.addr - 1)) (common_input h.common))
+    (at bs (h.addr - h.skip - 1 - index_size h.ntrans - i - 1))
+
+-- The output of transition `i`.
+unfoldable pub output : List ℕ → Header → ℕ → ℕ
+output bs h i =
+  cond (eqb h.osize 0) 0
+    (cond (eqb h.kind 1) (unpack bs h.end h.osize)
+      (unpack bs (h.addr - h.skip - 1 - (index_size h.ntrans + h.ntrans + h.ntrans * h.tsize) - i * h.osize - h.osize)
+        h.osize))
+
+-- The address that transition `i` leads to: `end` less a stored difference, or 0 if the difference is 0.
+abbrev pub less : ℕ → ℕ → Option ℕ
+less e d = cond (eqb d 0) (some 0) (cond (leb d e) (some (e - d)) none)
+
+unfoldable pub target : List ℕ → Header → ℕ → Option ℕ
+target bs h i =
+  cond (eqb h.kind 0) (some (h.end - 1))
+    (cond (eqb h.kind 1) (less h.end (unpack bs (h.end + h.osize) h.tsize))
+      (less h.end (unpack bs (h.addr - h.skip - 1 - index_size h.ntrans - h.ntrans - i * h.tsize - h.tsize) h.tsize)))
+
+-- The first of `n` bytes from `p` on that is `b`, counted from `p`.
+unfoldable pub scan : List ℕ → ℕ → ℕ → ℕ → Option ℕ
+scan bs p zero b = none
+scan bs p (suc n) b = cond (eqb (at bs p) b) (some 0) (elim (scan bs (suc p) n b) [ none ↦ none | some j ↦ some (suc j) ])
+
+-- The transition for input `b`, as the crate finds it: through the index of a large node, else by the first input
+-- in memory that is `b`.
+unfoldable pub find_input : List ℕ → Header → ℕ → Option ℕ
+find_input bs h b =
+  cond (eqb h.kind 3) none
+    (cond (ltb h.kind 2) (cond (eqb (input bs h 0) b) (some 0) none)
+      (cond (ltb 32 h.ntrans)
+        (cond (ltb (at bs (h.addr - h.skip - 1 - 256 + b)) h.ntrans) (some (at bs (h.addr - h.skip - 1 - 256 + b))) none)
+        (elim (scan bs (h.addr - h.skip - 1 - h.ntrans) h.ntrans b) [ none ↦ none | some p ↦ some (h.ntrans - p - 1) ])))
+
+-- ---- What a node that decodes satisfies
+
+-- The bytes that a node of kind 2 takes below its state byte.
+abbrev pub need : Header → ℕ
+need h = h.skip + 1 + index_size h.ntrans + h.ntrans + h.ntrans * h.tsize + h.ntrans * h.osize + cond h.final h.osize 0
+
+-- The bounds that `decode` checks, which keep every read of the node inside the buffer.
+abbrev pub fits : List ℕ → Header → Type 0
+fits bs h =
+  (h.kind ≤ 3) × (h.tsize ≤ 8) × (h.osize ≤ 8) × (h.skip ≤ 1) × (h.ntrans ≤ 256) × (h.end ≤ h.addr) ×
+  (h.kind ≡ 3 → (h.addr ≡ 0) × (h.ntrans ≡ 0) × (h.osize ≡ 0)) ×
+  (h.kind < 3 → h.addr < length bs) ×
+  (h.kind < 2 → (h.ntrans ≡ 1) × (h.common < 64)) ×
+  (h.kind < 2 → h.common ≡ 0 → (h.skip ≡ 1) × (1 ≤ h.addr)) ×
+  (h.kind ≡ 0 → (h.skip + 1 ≤ h.addr) × (h.end ≡ h.addr - h.skip) × (h.osize ≡ 0) × (h.tsize ≡ 0)) ×
+  (h.kind ≡ 1 → (1 ≤ h.tsize) × (h.skip + 1 + h.tsize + h.osize ≤ h.addr) × (h.end ≡ h.addr - (h.skip + 1 + h.tsize + h.osize))) ×
+  (h.kind ≡ 2 → (h.skip + 1 ≤ h.addr) × (1 ≤ h.ntrans → 1 ≤ h.tsize) × (need h ≤ h.addr) × (h.end ≡ h.addr - need h))

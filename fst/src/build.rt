@@ -1,0 +1,666 @@
+// Copyright 2026 The fst-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The builder. Each function makes exactly the change that `specs/Building.antt` describes, and writes exactly the
+//! bytes it names. It checks the bounds it reads at, so it needs no invariant of the builder to be safe.
+
+use crate::node::{decode, input, output, target};
+use crate::Error;
+use std::marker::Model;
+
+ghost { from native.List use get_or, set, take };
+
+/// A finished transition: its input, its output and the address of the node it leads to.
+#[derive(Clone, Copy)]
+pub(crate) struct Trans {
+    pub(crate) inp: u8,
+    pub(crate) out: u64,
+    pub(crate) addr: usize,
+}
+
+impl Model for Trans {
+    ghost Value = { specs.Trans };
+    ghost Trans = { λ inp out addr. record { inp = inp; out = out; addr = addr } };
+}
+
+/// An unfinished node, as `specs.Frame` describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub(crate) start: usize,
+    pub(crate) is_final: bool,
+    pub(crate) final_out: u64,
+    pub(crate) has_last: bool,
+    pub(crate) last_inp: u8,
+    pub(crate) last_out: u64,
+}
+
+impl Model for Frame {
+    ghost Value = { specs.Frame };
+    ghost Frame = {
+        λ start is_final final_out has_last last_inp last_out.
+            record {
+                start = start; final = is_final; final_out = final_out; has_last = has_last; last_inp = last_inp;
+                last_out = last_out
+            }
+    };
+}
+
+/// The state of a builder, as `specs.Builder` describes it.
+#[derive(Drop)]
+pub struct Builder {
+    bytes: Vec<u8>,
+    frames: Vec<Frame>,
+    trans: Vec<Trans>,
+    registry: Vec<usize>,
+    has_last: bool,
+    last: Vec<u8>,
+    last_addr: usize,
+    len: u64,
+}
+
+impl Model for Builder {
+    ghost Value = { specs.Builder };
+    ghost Builder = {
+        λ bytes frames trans registry has_last last last_addr len.
+            record {
+                bytes = bytes; frames = frames; trans = trans; registry = registry; has_last = has_last; last = last;
+                last_addr = last_addr; len = len
+            }
+    };
+}
+
+/// The index of each byte among the common inputs, as in `specs.common_index`.
+const COMMON_INDEX: [u8; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 40, 31, 0, 0, 0, 0, 58, 0, 17, 13, 3, 20, 21, 22, 28, 33, 30, 36, 37, 38, 35, 25, 0, 0, 24, 0, 41,
+    0, 45, 49, 43, 44, 50, 47, 63, 62, 48, 0, 0, 59, 57, 56, 60, 52, 0, 55, 46, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32,
+    0, 5, 26, 10, 18, 2, 27, 23, 14, 8, 51, 39, 15, 16, 11, 4, 9, 61, 7, 6, 1, 19, 34, 12, 42, 29, 54, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+// ---- Numbers in bytes
+
+/// Appends `n` bytes of `v`, the least significant first.
+fn pack(w: &mut Vec<u8>, v: u64, n: usize)
+    requires { n ≤ 8 }
+    ensures { w.new ≡ w.old ++ specs.pack v n }
+{
+    let mut k = 0;
+    while k < n {
+        w.push(((v >> (8 * k)) % 256) as u8);
+        k += 1;
+    }
+}
+
+fn pack_size(v: u64) -> usize
+    ensures { result ≡ specs.pack_size v }
+    ensures small { 1 ≤ result × result ≤ 8 }
+{
+    if v < 1 << 8 {
+        1
+    } else if v < 1 << 16 {
+        2
+    } else if v < 1 << 24 {
+        3
+    } else if v < 1 << 32 {
+        4
+    } else if v < 1 << 40 {
+        5
+    } else if v < 1 << 48 {
+        6
+    } else if v < 1 << 56 {
+        7
+    } else {
+        8
+    }
+}
+
+fn delta(start: usize, a: usize) -> usize
+    ensures { result ≡ specs.delta start a }
+{
+    if a == 0 { 0 } else { start.saturating_sub(a) }
+}
+
+// ---- Writing one node
+
+fn common_idx(b: u8) -> u8
+    ensures { result ≡ specs.common_idx b }
+    ensures small { result < 64 }
+{
+    COMMON_INDEX[b as usize]
+}
+
+fn one_state(w: &mut Vec<u8>, top: u8, b: u8)
+    requires { top ≤ 192 }
+    ensures { w.new ≡ w.old ++ specs.one_state top b }
+{
+    let c = common_idx(b);
+    if c == 0 {
+        w.push(b);
+        w.push(top);
+    } else {
+        w.push(top + c);
+    }
+}
+
+fn write_one(w: &mut Vec<u8>, start: usize, t: Trans)
+    ensures { w.new ≡ w.old ++ specs.one_bytes start t }
+{
+    let os = if t.out == 0 { 0 } else { pack_size(t.out) };
+    pack(w, t.out, os);
+    let d = delta(start, t.addr) as u64;
+    let ts = pack_size(d);
+    pack(w, d, ts);
+    w.push((ts * 16 + os) as u8);
+    one_state(w, 128, t.inp);
+}
+
+/// The sizes of a node of kind 2: of its addresses, of its outputs, and whether an output is not 0.
+fn node_sizes(start: usize, fo: u64, ts: &[Trans]) -> (usize, usize, bool)
+    ensures { record { ts = result.0; os = result.1; any = result.2 } ≡ specs.sizes start fo ts.now (length ts.now) }
+    ensures small { (result.0 ≤ 8) × (result.1 ≤ 8) }
+{
+    let mut tsz = 0;
+    let mut osz = pack_size(fo);
+    let mut any = fo != 0;
+    let mut k = 0;
+    while k < ts.len() {
+        let t = ts[k];
+        let d = pack_size(delta(start, t.addr) as u64);
+        if d > tsz {
+            tsz = d;
+        }
+        let o = pack_size(t.out);
+        if o > osz {
+            osz = o;
+        }
+        any = any || t.out != 0;
+        k += 1;
+    }
+    (tsz, osz, any)
+}
+
+/// The outputs, the last transition first.
+fn write_outs(w: &mut Vec<u8>, ts: &[Trans], os: usize)
+    requires { os ≤ 8 }
+    ensures { w.new ≡ w.old ++ specs.downto (λ k. specs.pack (specs.tr ts.now k).out os) 0 (length ts.now) }
+{
+    let mut k = ts.len();
+    while k > 0 {
+        k -= 1;
+        pack(w, ts[k].out, os);
+    }
+}
+
+/// The differences to the addresses, the last transition first.
+fn write_addrs(w: &mut Vec<u8>, start: usize, ts: &[Trans], tsz: usize)
+    requires { tsz ≤ 8 }
+    ensures {
+        w.new ≡ w.old ++ specs.downto (λ k. specs.pack (specs.delta start (specs.tr ts.now k).addr) tsz) 0 (length ts.now)
+    }
+{
+    let mut k = ts.len();
+    while k > 0 {
+        k -= 1;
+        pack(w, delta(start, ts[k].addr) as u64, tsz);
+    }
+}
+
+/// The inputs, the last transition first.
+fn write_inputs(w: &mut Vec<u8>, ts: &[Trans])
+    ensures { w.new ≡ w.old ++ specs.downto (λ k. (specs.tr ts.now k).inp ∷ []) 0 (length ts.now) }
+{
+    let mut k = ts.len();
+    while k > 0 {
+        k -= 1;
+        w.push(ts[k].inp);
+    }
+}
+
+/// For each byte, the transition with that input, else 255.
+fn write_index(w: &mut Vec<u8>, ts: &[Trans])
+    ensures { w.new ≡ w.old ++ specs.index ts.now (length ts.now) }
+{
+    let mut idx = [255u8; 256];
+    let mut k = 0;
+    while k < ts.len() {
+        idx[ts[k].inp as usize] = (k % 256) as u8;
+        k += 1;
+    }
+    for &x in idx.iter() {
+        w.push(x);
+    }
+}
+
+fn write_any(w: &mut Vec<u8>, start: usize, fin: bool, fo: u64, ts: &[Trans])
+    ensures { w.new ≡ w.old ++ specs.any_bytes start fin fo ts.now }
+{
+    let n = ts.len();
+    let (tsz, osz, any) = node_sizes(start, fo, ts);
+    let os = if any { osz } else { 0 };
+    let count = if n <= 63 { n } else { 0 };
+    if any {
+        if fin {
+            pack(w, fo, os);
+        }
+        write_outs(w, ts, os);
+    }
+    write_addrs(w, start, ts, tsz);
+    write_inputs(w, ts);
+    if 32 < n {
+        write_index(w, ts);
+    }
+    w.push((tsz * 16 + os) as u8);
+    if count == 0 {
+        w.push(if n == 256 { 1 } else { (n % 256) as u8 });
+    }
+    w.push((if fin { 64 } else { 0 } + count) as u8);
+}
+
+/// Appends the bytes of a node; `w.len()` is where it starts.
+fn write_node(w: &mut Vec<u8>, last_addr: usize, fin: bool, fo: u64, ts: &[Trans])
+    ensures { w.new ≡ w.old ++ specs.node_bytes last_addr (length w.old) fin fo ts.now }
+{
+    let start = w.len();
+    if ts.len() != 1 || fin {
+        write_any(w, start, fin, fo, ts);
+    } else if ts[0].addr == last_addr && ts[0].out == 0 {
+        one_state(w, 192, ts[0].inp);
+    } else {
+        write_one(w, start, ts[0]);
+    }
+}
+
+// ---- The registry
+
+fn fnv(h: u64, x: u64) -> u64
+    ensures { result ≡ specs.fnv h x }
+{
+    (h ^ x).wrapping_mul(1099511628211)
+}
+
+fn row(fin: bool, fo: u64, ts: &[Trans]) -> usize
+    ensures { result ≡ specs.row fin fo ts.now }
+    ensures small { result < 10000 }
+{
+    let mut h = fnv(fnv(14695981039346656037, if fin { 1 } else { 0 }), fo);
+    let mut k = 0;
+    while k < ts.len() {
+        let t = ts[k];
+        h = fnv(fnv(fnv(h, t.inp as u64), t.out), t.addr as u64);
+        k += 1;
+    }
+    (h % 10000) as usize
+}
+
+/// Whether the node at address `a` is this one.
+fn same(bs: &[u8], a: usize, fin: bool, fo: u64, ts: &[Trans]) -> bool
+    ensures { result ≡ specs.same bs.now a fin fo ts.now }
+{
+    let h = match decode(bs, a) {
+        None => return false,
+        Some(h) => h,
+    };
+    if h.is_final != fin || h.final_out != fo || h.ntrans != ts.len() {
+        return false;
+    }
+    let mut ok = true;
+    let mut k = 0;
+    while k < ts.len() {
+        let t = ts[k];
+        let found = match target(bs, &h, k) {
+            None => false,
+            Some(x) => x == t.addr,
+        };
+        ok = ok && input(bs, &h, k) == t.inp && output(bs, &h, k) == t.out && found;
+        k += 1;
+    }
+    ok
+}
+
+fn add_prefix_trans(ts: &mut Vec<Trans>, p: u64, lo: usize, hi: usize)
+    ensures { ts.new ≡ specs.add_prefix_trans ts.old p lo (hi - lo) }
+{
+    let mut k = lo;
+    while k < hi {
+        if k < ts.len() {
+            let t = ts[k];
+            ts[k] = Trans { inp: t.inp, out: p.wrapping_add(t.out), addr: t.addr };
+        }
+        k += 1;
+    }
+}
+
+/// Puts a frame on top for each byte, then a final one.
+fn push_chain(frames: &mut Vec<Frame>, s: usize, bs: &[u8])
+    ensures { frames.new ≡ specs.chain frames.old s bs.now }
+{
+    for &b in bs {
+        frames.push(Frame { start: s, is_final: false, final_out: 0, has_last: true, last_inp: b, last_out: 0 });
+    }
+    frames.push(Frame { start: s, is_final: true, final_out: 0, has_last: false, last_inp: 0, last_out: 0 });
+}
+
+fn cell(registry: &[usize], i: usize) -> usize
+    ensures { result ≡ get_or registry.now i 0 }
+{
+    if i < registry.len() { registry[i] } else { 0 }
+}
+
+fn set_cell(registry: &mut Vec<usize>, i: usize, v: usize)
+    ensures { registry.new ≡ set registry.old i v }
+{
+    if i < registry.len() {
+        registry[i] = v;
+    }
+}
+
+fn set_frame(frames: &mut Vec<Frame>, i: usize, v: Frame)
+    ensures { frames.new ≡ set frames.old i v }
+{
+    if i < frames.len() {
+        frames[i] = v;
+    }
+}
+
+fn frame_at(frames: &[Frame], i: usize) -> Frame
+    ensures { result ≡ get_or frames.now i (specs.empty_frame false) }
+{
+    if i < frames.len() {
+        frames[i]
+    } else {
+        Frame { start: 0, is_final: false, final_out: 0, has_last: false, last_inp: 0, last_out: 0 }
+    }
+}
+
+impl Builder {
+    pub(crate) fn new() -> Builder
+        ensures { result ≡ specs.new_builder }
+    {
+        let mut bytes = Vec::new();
+        pack(&mut bytes, 3, 8);
+        pack(&mut bytes, 0, 8);
+        let mut frames = Vec::new();
+        frames.push(Frame { start: 0, is_final: false, final_out: 0, has_last: false, last_inp: 0, last_out: 0 });
+        let mut registry = Vec::new();
+        let mut k: usize = 0;
+        while k < 20000 {
+            registry.push(1);
+            k += 1;
+        }
+        Builder {
+            bytes, frames, trans: Vec::new(), registry, has_last: false, last: Vec::new(), last_addr: 1, len: 0,
+        }
+    }
+
+    /// Writes a node whose transitions are those from `from` on, or finds an equal one, and gives its address.
+    fn compile(&mut self, fin: bool, fo: u64, from: usize) -> usize
+        ensures { (self.new, result) ≡ specs.compile self.old fin fo (drop from self.old.trans) }
+    {
+        let from = if from < self.trans.len() { from } else { self.trans.len() };
+        let ts = &self.trans[from..];
+        if fin && ts.len() == 0 && fo == 0 {
+            return 0;
+        }
+        let r = row(fin, fo, ts);
+        let c0 = cell(&self.registry, 2 * r);
+        let c1 = cell(&self.registry, 2 * r + 1);
+        if c0 != 1 && same(&self.bytes, c0, fin, fo, ts) {
+            return c0;
+        }
+        if c1 != 1 && same(&self.bytes, c1, fin, fo, ts) {
+            set_cell(&mut self.registry, 2 * r, c1);
+            set_cell(&mut self.registry, 2 * r + 1, c0);
+            return c1;
+        }
+        write_node(&mut self.bytes, self.last_addr, fin, fo, ts);
+        let a = self.bytes.len().saturating_sub(1);
+        self.last_addr = a;
+        set_cell(&mut self.registry, 2 * r + 1, c0);
+        set_cell(&mut self.registry, 2 * r, a);
+        a
+    }
+
+    fn freeze_top(&mut self, a: usize)
+        ensures { self.new ≡ specs.freeze_top self.old a }
+    {
+        let i = self.frames.len().saturating_sub(1);
+        let f = frame_at(&self.frames, i);
+        if f.has_last {
+            self.trans.push(Trans { inp: f.last_inp, out: f.last_out, addr: a });
+            if i < self.frames.len() {
+                self.frames[i] = Frame {
+                    start: f.start, is_final: f.is_final, final_out: f.final_out, has_last: false,
+                    last_inp: f.last_inp, last_out: f.last_out,
+                };
+            }
+        }
+    }
+
+    fn pop_compile(&mut self, a: usize) -> usize
+        ensures { (self.new, result) ≡ specs.pop_compile self.old a }
+    {
+        if a != 1 {
+            self.freeze_top(a);
+        }
+        let i = self.frames.len().saturating_sub(1);
+        let f = frame_at(&self.frames, i);
+        self.frames.truncate(i);
+        let r = self.compile(f.is_final, f.final_out, f.start);
+        self.trans.truncate(f.start);
+        r
+    }
+
+    fn compile_from(&mut self, i: usize)
+        ensures { self.new ≡ specs.freeze_from self.old i }
+    {
+        let mut a = 1;
+        while i < self.frames.len() && i + 1 < self.frames.len() {
+            a = self.pop_compile(a);
+        }
+        self.freeze_top(a);
+    }
+
+    fn add_output_prefix(&mut self, j: usize, p: u64)
+        ensures { self.new ≡ specs.add_output_prefix self.old j p }
+    {
+        if j < self.frames.len() {
+            let f = frame_at(&self.frames, j);
+            let end = if j + 1 < self.frames.len() { frame_at(&self.frames, j + 1).start } else { self.trans.len() };
+            let g = Frame {
+                start: f.start,
+                is_final: f.is_final,
+                final_out: if f.is_final { p.wrapping_add(f.final_out) } else { f.final_out },
+                has_last: f.has_last,
+                last_inp: f.last_inp,
+                last_out: if f.has_last { p.wrapping_add(f.last_out) } else { f.last_out },
+            };
+            set_frame(&mut self.frames, j, g);
+            add_prefix_trans(&mut self.trans, p, f.start, end);
+        }
+    }
+
+    /// Whether the key goes on along the last transition of frame `i`.
+    fn prefix_goes(&self, key: &[u8], i: usize) -> bool
+        ensures { result ≡ specs.prefix_goes self.now key.now i }
+    {
+        if i < key.len() {
+            let f = frame_at(&self.frames, i);
+            f.has_last && f.last_inp == key[i]
+        } else {
+            false
+        }
+    }
+
+    /// Keeps on the last transition of frame `i` the output that the key shares, and moves the rest down.
+    fn prefix_step(&mut self, i: usize, out: u64) -> u64
+        requires { i + 1 < 2 ^ 64 }
+        ensures { (self.new, result) ≡ specs.prefix_step self.old i out }
+    {
+        let f = frame_at(&self.frames, i);
+        let common = if f.last_out < out { f.last_out } else { out };
+        let g = Frame {
+            start: f.start, is_final: f.is_final, final_out: f.final_out, has_last: f.has_last, last_inp: f.last_inp,
+            last_out: common,
+        };
+        set_frame(&mut self.frames, i, g);
+        if f.last_out - common != 0 {
+            self.add_output_prefix(i + 1, f.last_out - common);
+        }
+        out - common
+    }
+
+    fn prefix_of(&mut self, key: &[u8], v: u64) -> (usize, u64)
+        ensures { (self.new, result.0, result.1) ≡ specs.prefix_of self.old key.now v }
+        ensures small { result.0 ≤ length key.now }
+    {
+        let mut i = 0;
+        let mut out = v;
+        while self.prefix_goes(key, i) {
+            out = self.prefix_step(i, out);
+            i += 1;
+        }
+        (i, out)
+    }
+
+    fn add_suffix(&mut self, bs: &[u8], out: u64)
+        ensures { self.new ≡ specs.add_suffix self.old bs.now out }
+    {
+        if bs.len() == 0 {
+            return;
+        }
+        let i = self.frames.len().saturating_sub(1);
+        let f = frame_at(&self.frames, i);
+        let g = Frame {
+            start: f.start, is_final: f.is_final, final_out: f.final_out, has_last: true, last_inp: bs[0], last_out: out,
+        };
+        set_frame(&mut self.frames, i, g);
+        let s = self.trans.len();
+        push_chain(&mut self.frames, s, &bs[1..]);
+    }
+
+    fn insert_output(&mut self, key: &[u8], v: u64)
+        ensures { self.new ≡ specs.insert_output self.old key.now v }
+    {
+        if key.len() == 0 {
+            self.len = 1;
+            if 0 < self.frames.len() {
+                let f = self.frames[0];
+                self.frames[0] = Frame {
+                    start: f.start, is_final: true, final_out: v, has_last: f.has_last, last_inp: f.last_inp,
+                    last_out: f.last_out,
+                };
+            }
+            return;
+        }
+        let (i, out) = self.prefix_of(key, v);
+        if i == key.len() {
+            return;
+        }
+        self.len = self.len.wrapping_add(1);
+        self.compile_from(i);
+        self.add_suffix(&key[i..], out);
+    }
+
+    /// Adds a key of a map: it must come after the last one.
+    pub(crate) fn insert(&mut self, key: &[u8], v: u64) -> Result<(), Error>
+        ensures { (result, self.new) ≡ specs.step self.old (specs.insert self.old key.now v) }
+    {
+        if self.has_last {
+            if same_bytes(key, &self.last) {
+                return Err(Error::DuplicateKey(copy_bytes(key)));
+            }
+            if before(key, &self.last) {
+                return Err(Error::OutOfOrder(copy_bytes(&self.last), copy_bytes(key)));
+            }
+        }
+        self.has_last = true;
+        self.last = copy_bytes(key);
+        self.insert_output(key, v);
+        Ok(())
+    }
+
+    /// Adds a key of a set: it may also be the last one again.
+    pub(crate) fn add(&mut self, key: &[u8]) -> Result<(), Error>
+        ensures { (result, self.new) ≡ specs.step self.old (specs.add self.old key.now) }
+    {
+        if self.has_last && before(key, &self.last) {
+            return Err(Error::OutOfOrder(copy_bytes(&self.last), copy_bytes(key)));
+        }
+        self.has_last = true;
+        self.last = copy_bytes(key);
+        self.insert_output(key, 0);
+        Ok(())
+    }
+
+    /// Writes the rest and gives all the bytes.
+    pub(crate) fn finish(self) -> Vec<u8>
+        ensures { result ≡ specs.finish self }
+    {
+        let mut b = self;
+        b.compile_from(0);
+        let f = frame_at(&b.frames, 0);
+        b.frames.truncate(0);
+        let a = b.compile(f.is_final, f.final_out, f.start);
+        let len = b.len;
+        pack(&mut b.bytes, len, 8);
+        pack(&mut b.bytes, a as u64, 8);
+        let sum = crc32c::checksum(&b.bytes);
+        pack(&mut b.bytes, sum as u64, 4);
+        b.bytes
+    }
+}
+
+pub(crate) fn copy_bytes(a: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now }
+{
+    let mut v = Vec::new();
+    for &x in a {
+        v.push(x);
+    }
+    v
+}
+
+/// The first `n` bytes of `a`, or all of them.
+pub(crate) fn copy_prefix(a: &[u8], n: usize) -> Vec<u8>
+    ensures { result ≡ take n a.now }
+{
+    let mut v = Vec::new();
+    let mut k = 0;
+    while k < n && k < a.len() {
+        v.push(a[k]);
+        k += 1;
+    }
+    v
+}
+
+pub(crate) fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.same_bytes a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut ok = true;
+    let mut k = 0;
+    while k < a.len() {
+        ok = ok && a[k] == b[k];
+        k += 1;
+    }
+    ok
+}
+
+pub(crate) fn before(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.before a.now b.now }
+{
+    let mut k = 0;
+    while k < a.len() && k < b.len() {
+        if a[k] != b[k] {
+            return a[k] < b[k];
+        }
+        k += 1;
+    }
+    a.len() < b.len()
+}

@@ -1,0 +1,65 @@
+-- Copyright 2026 The snap-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Checksums
+pub mod Tables
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.crc32c.crate.needs use
+    crc32-entry-returns-goal, crc32-register-loop-byte-preserved-goal, crc32-register-loop-rest-preserved-goal
+from Rattle.crc32c.crate.proofs.Checksums use no_more, one_more as one_more_byte, sixteen
+from Rattle.crc32c.specs use register
+from std.Path use ap, sym, ◌∙◌
+from std.List use ◌∷◌
+use Rattle.crc32c.crate.proofs.Tables as tables
+
+pub ruleset default_tactic = (auto, no_more)
+
+pub crc32-entry-returns {𝓁} : crc32-entry-returns-goal {𝓁}
+crc32-entry-returns known =
+    tables.entry_is {𝓁} known.args.row known.args.byte known.element-value.value known.ranges.byte known.element-value.is
+
+pub crc32-register-loop-rest-preserved {𝓁} : crc32-register-loop-rest-preserved-goal {𝓁}
+crc32-register-loop-rest-preserved known =
+    rw (known.crc.is, known.entry.ensures.value, known.entry-then-len-ge16.ensures.value,
+        known.entry-then-len-ge16-2.ensures.value, known.entry-then-len-ge16-3.ensures.value,
+        known.entry-then-len-ge16-4.ensures.value, known.entry-then-len-ge16-5.ensures.value,
+        known.entry-then-len-ge16-6.ensures.value, known.entry-then-len-ge16-7.ensures.value,
+        known.entry-then-len-ge16-8.ensures.value, known.entry-then-len-ge16-9.ensures.value,
+        known.entry-then-len-ge16-10.ensures.value, known.entry-then-len-ge16-11.ensures.value,
+        known.entry-then-len-ge16-12.ensures.value, known.entry-then-len-ge16-13.ensures.value,
+        known.entry-then-len-ge16-14.ensures.value, known.entry-then-len-ge16-15.ensures.value)
+      (sym (sixteen known.loop-rest.crc
+            known.element-rest.value known.element-rest-2.value known.element-rest-3.value
+            known.element-rest-4.value known.element-rest-5.value known.element-rest-6.value
+            known.element-rest-7.value known.element-rest-8.value known.element-rest-9.value
+            known.element-rest-10.value known.element-rest-11.value known.element-rest-12.value
+            known.element-rest-13.value known.element-rest-14.value known.element-rest-15.value
+            known.element-rest-16.value
+            known.middle-others.result.now known.ranges-loop-rest.crc)
+        ∙ ap (register known.loop-rest.crc) (sym
+            (known.element-rest.starts ∙ ap (λ it. known.element-rest.value ∷ it)
+            (known.element-rest-2.starts ∙ ap (λ it. known.element-rest-2.value ∷ it)
+            (known.element-rest-3.starts ∙ ap (λ it. known.element-rest-3.value ∷ it)
+            (known.element-rest-4.starts ∙ ap (λ it. known.element-rest-4.value ∷ it)
+            (known.element-rest-5.starts ∙ ap (λ it. known.element-rest-5.value ∷ it)
+            (known.element-rest-6.starts ∙ ap (λ it. known.element-rest-6.value ∷ it)
+            (known.element-rest-7.starts ∙ ap (λ it. known.element-rest-7.value ∷ it)
+            (known.element-rest-8.starts ∙ ap (λ it. known.element-rest-8.value ∷ it)
+            (known.element-rest-9.starts ∙ ap (λ it. known.element-rest-9.value ∷ it)
+            (known.element-rest-10.starts ∙ ap (λ it. known.element-rest-10.value ∷ it)
+            (known.element-rest-11.starts ∙ ap (λ it. known.element-rest-11.value ∷ it)
+            (known.element-rest-12.starts ∙ ap (λ it. known.element-rest-12.value ∷ it)
+            (known.element-rest-13.starts ∙ ap (λ it. known.element-rest-13.value ∷ it)
+            (known.element-rest-14.starts ∙ ap (λ it. known.element-rest-14.value ∷ it)
+            (known.element-rest-15.starts ∙ ap (λ it. known.element-rest-15.value ∷ it)
+            (known.element-rest-16.starts ∙ ap (λ it. known.element-rest-16.value ∷ it) known.middle-others.ensures.rest)))))))))))))))))
+        ∙ known.loop-rest.invariant)
+
+pub crc32-register-loop-byte-preserved {𝓁} : crc32-register-loop-byte-preserved-goal {𝓁}
+crc32-register-loop-byte-preserved known =
+    grind (one_more_byte known.loop-byte.crc known.in-Some.field-0.now known.borrow-next.new)
+

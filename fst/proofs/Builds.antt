@@ -1,0 +1,344 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Answers to the goals of the builder.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Builds ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.crate.needs use build-pack-loop-k-init-goal, build-pack-loop-k-preserved-goal
+from Rattle.fst.crate.proofs.Steps use pack-step, pack-zero
+from std.List use append-nil, append_assoc
+from native.List use set
+from RattleGenerated.Prelude use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.fst.crate.needs use build-cell-returns-goal, build-frame_at-returns-goal, build-set_cell-returns-goal
+from Rattle.fst.crate.proofs.Nodes use elem_is
+from native.List use get_or-eq_default, set_of_length-le
+from Rattle.fst.crate.needs use
+    build-add_prefix_trans-loop-k-preserved-goal, build-before-loop-k-preserved-goal, build-before-returns-goal,
+    build-before-returns-then-a-b-goal, build-node_sizes-loop-k-preserved-goal, build-row-loop-k-preserved-goal,
+    build-same-loop-k-preserved-goal, build-same_bytes-loop-k-preserved-goal, build-write_addrs-loop-k-preserved-goal,
+    build-write_index-loop-k-preserved-goal, build-write_inputs-loop-k-preserved-goal,
+    build-write_outs-loop-k-preserved-goal
+from Rattle.fst.crate.proofs.Steps use
+    add_prefix-next, before_at-end, before_at-next, down-step, hash-step, index-step, same_trans-step, same_upto-step,
+    sizes-step
+from Rattle.fst.specs.Building use add_prefix_trans, delta, fnv, index, no_trans, pack, tr
+from std.Bool use cond
+from std.List use [], ◌∷◌
+from Rattle.fst.specs.Building use empty_frame
+from std.Bool use false
+from native.List use length
+from native.Nat use max-eq_left, max-eq_right
+from native.Bool use eqb
+from std.Bool use not, ◌||◌
+from Rattle.fst.specs.Building use Trans, pack_size, sizes
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.crate.proofs.Steps use mk_trans, sizes-ext
+from native.List use get_or
+from std.List use List
+from Rattle.fst.crate.needs use
+    build-impl-Builder-compile_from-loop-i-preserved-goal, build-impl-Builder-compile_from-loop-i-smaller-goal,
+    build-impl-Builder-compile_from-returns-goal, build-impl-Builder-prefix_goes-returns-goal,
+    build-impl-Builder-prefix_of-loop-self-preserved-goal, build-impl-Builder-prefix_of-returns-goal,
+    build-set_frame-returns-goal
+from Rattle.fst.crate.proofs.Steps use common_prefix-go, common_prefix-stop, compile_from-go, compile_from-stop, pop-len
+from Rattle.fst.specs.Building use frame, pop_compile
+from Rattle.fst.crate.needs use build-same-loop-k-preserved-goal
+from Rattle.fst.crate.proofs.Steps use found_of, same_trans-next
+from Rattle.fst.specs.Format use target
+
+
+
+pub build-cell-returns {𝓁} : build-cell-returns-goal {𝓁}
+build-cell-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ sym (elem_is known.args.registry.now known.args.i way.element-registry.value 0 way.element-registry.is)
+  | inr way ↦ way.value-is ∙ sym (get_or-eq_default known.args.registry.now 0 {n = known.args.i} (omega (way.if-i-len.is, known.len.ensures.value))) ]
+
+pub build-frame_at-returns {𝓁} : build-frame_at-returns-goal {𝓁}
+build-frame_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ sym (elem_is known.args.frames.now known.args.i way.element-frames.value (empty_frame false) way.element-frames.is)
+  | inr way ↦ way.value-is ∙ sym (get_or-eq_default known.args.frames.now (empty_frame false) {n = known.args.i} (omega (way.if-i-len.is, known.len.ensures.value))) ]
+
+pub build-set_cell-returns {𝓁} : build-set_cell-returns-goal {𝓁}
+build-set_cell-returns known = elim known.if-i-len.branch [
+    inl way ↦ sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l known.args.i known.args.v) way.deref_mut.ensures.before
+  | inr way ↦ way.end-registry ∙ sym (set_of_length-le known.args.registry.old known.args.i known.args.v (omega (way.if-i-len.is, known.len.ensures.value))) ]
+
+
+pub build-write_outs-loop-k-preserved {𝓁} : build-write_outs-loop-k-preserved-goal {𝓁}
+build-write_outs-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let o : (tr known.args.ts.now known.k.result).out ≡ known.fields_of-ts.out =
+    ap (λ x. x.out) (elem_is known.args.ts.now known.k.result known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-ts.is) in
+  ( omega (inv.0, known.k.is)
+  , known.pack.ensures.value
+      ∙ down-step (λ k. pack (tr known.args.ts.now k).out known.args.os) known.args.w.old known.loop-k.w
+          (length known.args.ts.now) known.loop-k.k known.k.result (pack known.fields_of-ts.out known.args.os)
+          known.k.is known.loop-k-test.is inv.0 inv.1 (ap (λ v. pack v known.args.os) (sym o)) )
+
+pub build-write_addrs-loop-k-preserved {𝓁} : build-write_addrs-loop-k-preserved-goal {𝓁}
+build-write_addrs-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let a : (tr known.args.ts.now known.k.result).addr ≡ known.fields_of-ts.addr =
+    ap (λ x. x.addr) (elem_is known.args.ts.now known.k.result known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-ts.is) in
+  ( omega (inv.0, known.k.is)
+  , known.pack.ensures.value
+      ∙ down-step (λ k. pack (delta known.args.start (tr known.args.ts.now k).addr) known.args.tsz) known.args.w.old
+          known.loop-k.w (length known.args.ts.now) known.loop-k.k known.k.result
+          (pack known.delta.result known.args.tsz) known.k.is known.loop-k-test.is inv.0 inv.1
+          (ap (λ v. pack v known.args.tsz) (known.delta.ensures.value ∙ ap (delta known.args.start) (sym a))) )
+
+pub build-write_inputs-loop-k-preserved {𝓁} : build-write_inputs-loop-k-preserved-goal {𝓁}
+build-write_inputs-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let i : (tr known.args.ts.now known.k.result).inp ≡ known.fields_of-ts.inp =
+    ap (λ x. x.inp) (elem_is known.args.ts.now known.k.result known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-ts.is) in
+  ( omega (inv.0, known.k.is)
+  , known.push.ensures.value
+      ∙ down-step (λ k. (tr known.args.ts.now k).inp ∷ []) known.args.w.old known.loop-k.w
+          (length known.args.ts.now) known.loop-k.k known.k.result (known.fields_of-ts.inp ∷ [])
+          known.k.is known.loop-k-test.is inv.0 inv.1 (ap (λ v. v ∷ []) (sym i)) )
+
+pub build-write_index-loop-k-preserved {𝓁} : build-write_index-loop-k-preserved-goal {𝓁}
+build-write_index-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let i : (tr known.args.ts.now known.loop-k.k).inp ≡ known.fields_of-ts.inp =
+    ap (λ x. x.inp) (elem_is known.args.ts.now known.loop-k.k known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-ts.is) in
+  ( omega (inv.0, known.k.is, known.loop-k-test.is, known.len.ensures.value)
+  , ap (λ l. set l known.fields_of-ts.inp (known.loop-k.k % 256)) inv.1
+      ∙ ap (λ c. set (index known.args.ts.now known.loop-k.k) c (known.loop-k.k % 256)) (sym i)
+      ∙ sym (index-step known.args.ts.now known.loop-k.k) ∙ ap (index known.args.ts.now) (sym known.k.is) )
+
+pub build-row-loop-k-preserved {𝓁} : build-row-loop-k-preserved-goal {𝓁}
+build-row-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let t : tr known.args.ts.now known.loop-k.k ≡ known.element-ts.value =
+    elem_is known.args.ts.now known.loop-k.k known.element-ts.value no_trans known.element-ts.is in
+  let tf = t ∙ known.fields_of-t.is in
+  let i : (tr known.args.ts.now known.loop-k.k).inp ≡ known.fields_of-t.inp = ap (λ x. x.inp) tf in
+  let o : (tr known.args.ts.now known.loop-k.k).out ≡ known.fields_of-t.out = ap (λ x. x.out) tf in
+  let a : (tr known.args.ts.now known.loop-k.k).addr ≡ known.fields_of-t.addr = ap (λ x. x.addr) tf in
+  ( omega (inv.0, known.k.is, known.loop-k-test.is, known.len.ensures.value)
+  , cc (known.fnv-h-2.ensures.value, known.fnv-3.ensures.value, known.fnv-2.ensures.value, inv.1, known.k.is, i, o, a,
+        hash-step (fnv (fnv 14695981039346656037 (cond known.args.fin 1 0)) known.args.fo) known.args.ts.now known.loop-k.k) )
+
+pub build-node_sizes-loop-k-preserved {𝓁} : build-node_sizes-loop-k-preserved-goal {𝓁}
+build-node_sizes-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let tf : tr known.args.ts.now known.loop-k.k ≡ _ =
+    elem_is known.args.ts.now known.loop-k.k known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-t.is in
+  let o : (tr known.args.ts.now known.loop-k.k).out ≡ known.fields_of-t.out = ap (λ x. x.out) tf in
+  let a : (tr known.args.ts.now known.loop-k.k).addr ≡ known.fields_of-t.addr = ap (λ x. x.addr) tf in
+  let step = sizes-step known.args.start known.args.fo known.args.ts.now known.loop-k.k in
+  let st : known.loop-k.tsz ≡ (sizes known.args.start known.args.fo known.args.ts.now known.loop-k.k).ts = ap (λ s. s.ts) inv.3 in
+  let so : known.loop-k.osz ≡ (sizes known.args.start known.args.fo known.args.ts.now known.loop-k.k).os = ap (λ s. s.os) inv.3 in
+  let sa : known.loop-k.any ≡ (sizes known.args.start known.args.fo known.args.ts.now known.loop-k.k).any = ap (λ s. s.any) inv.3 in
+  let pd : known.pack_size-d.result ≡ pack_size (delta known.args.start (tr known.args.ts.now known.loop-k.k).addr) =
+    known.pack_size-d.ensures.value ∙ ap pack_size (known.delta.ensures.value ∙ ap (delta known.args.start) (sym a)) in
+  let po : known.pack_size-o.result ≡ pack_size (tr known.args.ts.now known.loop-k.k).out =
+    known.pack_size-o.ensures.value ∙ ap pack_size (sym o) in
+  let mt : known.if-d-tsz.tsz ≡ max known.loop-k.tsz known.pack_size-d.result = elim known.if-d-tsz.branch [
+      inl way ↦ way.tsz-is ∙ sym (max-eq_right (omega way.if-d-tsz.is))
+    | inr way ↦ way.tsz-is ∙ sym (max-eq_left way.if-d-tsz.is) ] in
+  let mo : known.if-o-osz.osz ≡ max known.loop-k.osz known.pack_size-o.result = elim known.if-o-osz.branch [
+      inl way ↦ way.osz-is ∙ sym (max-eq_right (omega way.if-o-osz.is))
+    | inr way ↦ way.osz-is ∙ sym (max-eq_left way.if-o-osz.is) ] in
+  let ma : known.after-if-any.value ≡ (known.loop-k.any || not (eqb known.fields_of-t.out 0)) =
+    elim known.after-if-any.branch [
+      inl way ↦ elim way.after-if-any-2.branch [
+          inl w2 ↦ grind_qf (way.value-is, w2.if-any.is)
+        | inr w2 ↦ grind (way.value-is, w2.if-any.is, w2.if-out-ne0.is) ]
+    | inr way ↦ grind (way.value-is, way.if-any.is, way.if-out-ne0.is) ] in
+  ( omega (inv.0, known.k.is, known.loop-k-test.is, known.len.ensures.value)
+  , elim known.if-d-tsz.branch [
+      inl way ↦ omega (way.tsz-is, known.pack_size-d.ensures.small)
+    | inr way ↦ omega (way.tsz-is, inv.1) ]
+  , elim known.if-o-osz.branch [
+      inl way ↦ omega (way.osz-is, known.pack_size-o.ensures.small)
+    | inr way ↦ omega (way.osz-is, inv.2) ]
+  , sizes-ext _ _ _ _ _ _ (mt ∙ cc (st, pd)) (mo ∙ cc (so, po)) (ma ∙ cc (sa, o)) ∙ sym step
+      ∙ ap (sizes known.args.start known.args.fo known.args.ts.now) (sym known.k.is) )
+
+
+
+pub build-add_prefix_trans-loop-k-preserved {𝓁} : build-add_prefix_trans-loop-k-preserved-goal {𝓁}
+build-add_prefix_trans-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let k = known.loop-k.k in
+  let ts = known.loop-k.ts in
+  let p = known.args.p in
+  let S : List Trans = set ts k (record (tr ts k) { out = add64 p (tr ts k).out }) in
+  let X : known.if-k-len.ts ≡ S = elim known.if-k-len.branch [
+      inl way ↦
+        let tt : tr ts k ≡ mk_trans way.fields_of-t.inp way.fields_of-t.out way.fields_of-t.addr =
+          ap (λ l. get_or l k no_trans) (sym way.deref-t.ensures.value)
+            ∙ elem_is way.deref-t.result.now k way.element-value.value no_trans way.element-value.is ∙ way.fields_of-t.is in
+        let wq : way.wrapping_add.result ≡ add64 p way.fields_of-t.out = grind_qf (way.wrapping_add.ensures.value) in
+        let R : mk_trans way.fields_of-t.inp way.wrapping_add.result way.fields_of-t.addr
+                  ≡ record (tr ts k) { out = add64 p (tr ts k).out } = rw (tt, wq) refl in
+        way.ts-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+          ∙ ap (λ l. set l k (mk_trans way.fields_of-t.inp way.wrapping_add.result way.fields_of-t.addr))
+              way.deref_mut.ensures.before
+          ∙ ap (λ v. set ts k v) R
+    | inr way ↦ way.ts-is ∙ sym (set_of_length-le ts k _ (omega (way.if-k-len.is, known.len.ensures.value))) ] in
+  ap (λ l. add_prefix_trans l p known.k.result (known.args.hi - known.k.result)) X
+    ∙ ap (λ j. add_prefix_trans S p j (known.args.hi - j)) known.k.is
+    ∙ sym (add_prefix-next ts p k known.args.hi known.loop-k-test.is) ∙ inv
+
+pub build-same_bytes-loop-k-preserved {𝓁} : build-same_bytes-loop-k-preserved-goal {𝓁}
+build-same_bytes-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let k = known.loop-k.k in
+  let step = same_upto-step a b k in
+  ( omega (inv.0, known.k.is, known.loop-k-test.is, known.len-3.ensures.value)
+  , elim known.after-if-ok.branch [
+      inl way ↦
+        grind (step, inv.1, way.value-is, way.if-ok.is, way.if-a-b.is, known.k.is,
+               elem_is a k way.element-a.value 0 way.element-a.is, elem_is b k way.element-b.value 0 way.element-b.is)
+    | inr way ↦ elim way.not-then-ok.branch [
+          inl w2 ↦ grind (step, inv.1, way.value-is, w2.if-ok.is, known.k.is)
+        | inr w2 ↦
+            grind (step, inv.1, way.value-is, w2.if-a-b.is, known.k.is,
+                   elem_is a k w2.element-a.value 0 w2.element-a.is, elem_is b k w2.element-b.value 0 w2.element-b.is) ] ] )
+
+pub build-before-loop-k-preserved {𝓁} : build-before-loop-k-preserved-goal {𝓁}
+build-before-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let ea = elem_is known.args.a.now known.loop-k.k known.element-a.value 0 known.element-a.is in
+  let eb = elem_is known.args.b.now known.loop-k.k known.element-b.value 0 known.element-b.is in
+  ( omega (known.k.is, known.if-k-len.is, known.len.ensures.value)
+  , grind (inv.1, before_at-next known.args.a.now known.args.b.now known.loop-k.k
+             (omega (known.if-k-len.is, known.len.ensures.value)),
+           ea, eb, known.if-a-b.is, known.k.is, known.if-k-len.is, known.len.ensures.value,
+           known.if-k-len-then-k-len.is, known.len-then-k-len.ensures.value) )
+
+pub build-before-returns-then-a-b {𝓁} : build-before-returns-then-a-b-goal {𝓁}
+build-before-returns-then-a-b known =
+  let inv = known.loop-k.invariant in
+  let ea = elem_is known.args.a.now known.loop-k.k known.element-a.value 0 known.element-a.is in
+  let eb = elem_is known.args.b.now known.loop-k.k known.element-b.value 0 known.element-b.is in
+  grind (inv.1, before_at-next known.args.a.now known.args.b.now known.loop-k.k
+             (omega (known.if-k-len.is, known.len.ensures.value)),
+           ea, eb, known.if-a-b.is, known.if-k-len.is, known.len.ensures.value,
+           known.if-k-len-then-k-len.is, known.len-then-k-len.ensures.value)
+
+pub build-before-returns {𝓁} : build-before-returns-goal {𝓁}
+build-before-returns known =
+  let inv = known.loop-k.invariant in
+  elim known.not-then-k-len.branch [
+    inl way ↦
+      grind (inv.1, before_at-end known.args.a.now known.args.b.now known.loop-k.k
+               (omega (way.if-k-len.is, known.len.ensures.value)),
+             known.len-2.ensures.value, known.len-3.ensures.value)
+  | inr way ↦
+      grind (inv.1, before_at-next known.args.a.now known.args.b.now known.loop-k.k
+               (omega (way.if-k-len.is, known.len.ensures.value)),
+             way.if-k-len-then-k-len.is, way.len-then-k-len.ensures.value, way.if-k-len.is, known.len.ensures.value,
+             known.len-2.ensures.value, known.len-3.ensures.value) ]
+
+pub build-set_frame-returns {𝓁} : build-set_frame-returns-goal {𝓁}
+build-set_frame-returns known = elim known.if-i-len.branch [
+    inl way ↦ sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l known.args.i known.args.v) way.deref_mut.ensures.before
+  | inr way ↦ way.end-frames ∙ sym (set_of_length-le known.args.frames.old known.args.i known.args.v (omega (way.if-i-len.is, known.len.ensures.value))) ]
+
+pub build-impl-Builder-prefix_goes-returns {𝓁} : build-impl-Builder-prefix_goes-returns-goal {𝓁}
+build-impl-Builder-prefix_goes-returns known = elim known.if-i-len.branch [
+    inl way ↦
+      let F : frame known.args.self.now known.args.i ≡ _ =
+        ap (λ s. get_or s.frames known.args.i (empty_frame false)) known.fields_of-self.is
+          ∙ ap (λ l. get_or l known.args.i (empty_frame false)) (sym way.deref.ensures.value)
+          ∙ sym way.frame_at-f.ensures.value ∙ way.fields_of-f.is in
+      let H : (frame known.args.self.now known.args.i).has_last ≡ way.fields_of-f.has_last = ap (λ x. x.has_last) F in
+      let I : (frame known.args.self.now known.args.i).last_inp ≡ way.fields_of-f.last_inp = ap (λ x. x.last_inp) F in
+      elim way.after-if-has_last.branch [
+          inl w2 ↦
+            grind (way.value-is, w2.value-is, H, I, w2.if-has_last.is, w2.if-last_inp-key.is, way.if-i-len.is,
+                   known.len.ensures.value, elem_is known.args.key.now known.args.i w2.element-key.value 0 w2.element-key.is)
+        | inr w2 ↦ elim w2.not-then-has_last.branch [
+              inl w3 ↦ grind (way.value-is, w2.value-is, H, w3.if-has_last.is)
+            | inr w3 ↦
+                grind (way.value-is, w2.value-is, H, I, w3.if-has_last.is, w3.if-last_inp-key.is,
+                       elem_is known.args.key.now known.args.i w3.element-key.value 0 w3.element-key.is) ] ]
+  | inr way ↦ grind (way.value-is, way.if-i-len.is, known.len.ensures.value) ]
+
+pub build-impl-Builder-prefix_of-loop-self-preserved {𝓁} : build-impl-Builder-prefix_of-loop-self-preserved-goal {𝓁}
+build-impl-Builder-prefix_of-loop-self-preserved known =
+  let inv = known.loop-self.invariant in
+  let go = sym known.prefix_goes.ensures.value ∙ known.loop-self-test.is in
+  let step = known.prefix_step-out.ensures.value in
+  ( grind (go, known.i.is)
+  , cc (inv.1, common_prefix-go known.loop-self.self known.args.key.now known.loop-self.i known.loop-self.out go,
+        ap (λ x. x.0) step, ap (λ x. x.1) step, known.i.is) )
+
+pub build-impl-Builder-prefix_of-returns {𝓁} : build-impl-Builder-prefix_of-returns-goal {𝓁}
+build-impl-Builder-prefix_of-returns known =
+  let inv = known.loop-self.invariant in
+  let stop = sym known.prefix_goes.ensures.value ∙ known.loop-self-test.is in
+  cc (known.end-self, inv.1,
+      common_prefix-stop (length known.args.key.now - known.loop-self.i) known.loop-self.self known.args.key.now
+        known.loop-self.i known.loop-self.out stop)
+
+pub build-impl-Builder-compile_from-loop-i-preserved {𝓁} : build-impl-Builder-compile_from-loop-i-preserved-goal {𝓁}
+build-impl-Builder-compile_from-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let L : length known.loop-i.self.frames ≡ known.len-then-i-len.result =
+    ap (λ s. length s.frames) known.fields_of-self.is ∙ sym known.len-then-i-len.ensures.value in
+  let step = known.pop_compile-a.ensures.value in
+  cc (inv, compile_from-go known.loop-i.self known.args.i known.loop-i.a (omega (L, known.if-i-len-then-i-len.is)),
+      ap (λ x. x.0) step, ap (λ x. x.1) step)
+
+pub build-impl-Builder-compile_from-loop-i-smaller {𝓁} : build-impl-Builder-compile_from-loop-i-smaller-goal {𝓁}
+build-impl-Builder-compile_from-loop-i-smaller known =
+  let L : length known.loop-i.self.frames ≡ known.len-then-i-len.result =
+    ap (λ s. length s.frames) known.fields_of-self.is ∙ sym known.len-then-i-len.ensures.value in
+  let N : length known.borrow-pop_compile.new.frames ≡ length (pop_compile known.loop-i.self known.loop-i.a).0.frames =
+    ap (λ x. length x.0.frames) known.pop_compile-a.ensures.value in
+  omega (L, N, pop-len known.loop-i.self known.loop-i.a, known.if-i-len-then-i-len.is)
+
+pub build-impl-Builder-compile_from-returns {𝓁} : build-impl-Builder-compile_from-returns-goal {𝓁}
+build-impl-Builder-compile_from-returns known =
+  let inv = known.loop-i.invariant in
+  let L : length known.loop-i.self.frames ≡ known.len.result =
+    ap (λ s. length s.frames) known.fields_of-self.is ∙ sym known.len.ensures.value in
+  let le : length known.loop-i.self.frames ≤ known.args.i + 1 = elim known.not-then-i-len.branch [
+      inl way ↦ omega (L, way.if-i-len.is)
+    | inr way ↦ omega (L, way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value, known.len.ensures.value) ] in
+  known.freeze_top.ensures.value
+    ∙ sym (compile_from-stop (length known.loop-i.self.frames) known.loop-i.self known.args.i known.loop-i.a le) ∙ inv
+
+pub build-same-loop-k-preserved {𝓁} : build-same-loop-k-preserved-goal {𝓁}
+build-same-loop-k-preserved known =
+  let inv = known.loop-k.invariant in
+  let bs = known.args.bs.now in
+  let h = known.in-Some.field-0 in
+  let ts = known.args.ts.now in
+  let k = known.loop-k.k in
+  let tf : tr ts k ≡ _ = elem_is ts k known.element-ts.value no_trans known.element-ts.is ∙ known.fields_of-t.is in
+  let i : (tr ts k).inp ≡ known.fields_of-t.inp = ap (λ x. x.inp) tf in
+  let o : (tr ts k).out ≡ known.fields_of-t.out = ap (λ x. x.out) tf in
+  let a : (tr ts k).addr ≡ known.fields_of-t.addr = ap (λ x. x.addr) tf in
+  let fm : known.match-target.found ≡ found_of (target bs h k) (tr ts k).addr = elim known.match-target.branch [
+      inl way ↦
+        way.found-is ∙ sym (ap (λ x. found_of x (tr ts k).addr) (sym known.target-2.ensures.value ∙ way.in-None-target.is))
+    | inr way ↦
+        way.found-is ∙ way.found.is ∙ ap (eqb way.in-Some-target.field-0) (sym a)
+          ∙ sym (ap (λ x. found_of x (tr ts k).addr) (sym known.target-2.ensures.value ∙ way.in-Some-target.is)) ] in
+  let step = same_trans-next bs h ts k known.k.result known.k.is in
+  ( omega (inv.0, known.k.is, known.loop-k-test.is, known.len-2.ensures.value)
+  , inv.1
+  , inv.2
+  , elim known.after-if-ok.branch [
+      inl way ↦
+        grind (step, inv.3, fm, i, o, way.value-is, way.if-ok.is, way.input.ensures.value, way.if-input-inp.is,
+               way.output.ensures.value, way.if-output-out.is, way.if-found.is)
+    | inr way ↦ elim way.not-then-ok.branch [
+          inl w2 ↦ grind (step, inv.3, way.value-is, w2.if-ok.is)
+        | inr (inl w2) ↦ grind (step, inv.3, i, way.value-is, w2.input.ensures.value, w2.if-input-inp.is)
+        | inr (inr (inl w2)) ↦
+            grind (step, inv.3, i, o, way.value-is, w2.input.ensures.value, w2.if-input-inp.is, w2.output.ensures.value,
+                   w2.if-output-out.is)
+        | inr (inr (inr w2)) ↦ grind (step, inv.3, fm, way.value-is, w2.if-found.is) ] ] )

@@ -1,0 +1,15 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Format` says what the bytes of a node stand for, `Reading` what opening a buffer and a lookup give, `Streams`
+-- what a stream gives, and `Building` which bytes the builder writes. `Lemmas` has what follows for callers.
+
+pub mod Building
+pub mod Format
+pub mod Lemmas
+pub mod Reading
+pub mod Streams
+pub from Building use *
+pub from Format use *
+pub from Reading use *
+pub from Streams use *

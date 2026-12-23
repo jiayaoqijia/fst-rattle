@@ -1,0 +1,75 @@
+// Copyright 2026 The fst-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Builds a map of some words to numbers, looks them up, goes through a range, and proves that a stream gives its keys
+//! in order.
+
+#![targets("x86_64-linux")]
+
+use fst::{Map, MapBuilder, Set, SetBuilder};
+
+ghost { from Rattle.fst.specs.Building use before };
+
+/// The first two keys of a map, if it has two. The contract follows from the theorem `increasing` of the library: the
+/// second comes after the first.
+#[total]
+pub fn first_two(m: &Map) -> Option<(Vec<u8>, Vec<u8>)>
+    ensures { (a b : List ℕ) → result ≡ Some (a, b) → before a b ≡ true }
+{
+    let mut s = m.stream();
+    let Some((a, _)) = s.next(m) else {
+        return None;
+    };
+    let Some((b, _)) = s.next(m) else {
+        return None;
+    };
+    Some((a, b))
+}
+
+#[unconfined]
+fn main() {
+    // Keys go in in order, each with its value.
+    let mut b = MapBuilder::new();
+    let words: [&[u8]; 6] = [b"bar", b"bark", b"barn", b"foo", b"food", b"fool"];
+    let mut i: u64 = 0;
+    for w in words {
+        b.insert(w, i.wrapping_mul(10)).unwrap();
+        i = i.wrapping_add(1);
+    }
+    // A key out of order is refused, and the builder stays as it was.
+    assert!(b.insert(b"baz", 1).is_err());
+    let bytes = b.into_inner();
+    println!("{} keys in {} bytes", words.len(), bytes.len());
+
+    // Lookups read the bytes without unpacking them.
+    let map = Map::new(bytes).unwrap();
+    assert!(map.len() == 6);
+    assert!(map.get(b"barn") == Some(20));
+    assert!(map.get(b"ba").is_none());
+    println!("barn -> {:?}, ba -> {:?}", map.get(b"barn"), map.get(b"ba"));
+
+    // A range, in order.
+    let mut s = map.range().ge(b"bark").lt(b"food");
+    while let Some((k, v)) = s.next(&map) {
+        println!("{} -> {}", String::from_utf8_lossy(&k), v);
+    }
+    if let Some((a, b)) = first_two(&map) {
+        println!("first two: {} < {}", String::from_utf8_lossy(&a), String::from_utf8_lossy(&b));
+    }
+
+    // A set of keys; repeats are allowed when building one.
+    let mut sb = SetBuilder::new();
+    sb.insert(b"a").unwrap();
+    sb.insert(b"a").unwrap();
+    sb.insert(b"ab").unwrap();
+    let set = Set::new(sb.into_inner()).unwrap();
+    assert!(set.len() == 2 && set.contains(b"ab") && !set.contains(b"b"));
+
+    // Damaged bytes give an error or an answer, never a panic.
+    let mut bad = Vec::new();
+    for _ in 0..36 {
+        bad.push(7);
+    }
+    assert!(Map::new(bad).is_err());
+    println!("ok");
+}

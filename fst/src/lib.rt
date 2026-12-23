@@ -1,0 +1,330 @@
+// Copyright 2026 The fst-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Ordered sets and maps of byte strings, stored as finite state transducers in format 3 of the Rust crate `fst`.
+//!
+//! `specs/Format.antt` says what the bytes of a node stand for, and `specs/Reading.antt` what a lookup gives. The
+//! contracts say that each function here gives exactly that, for any bytes, and the theorems in `specs/Lemmas` say
+//! that the bytes the builder writes stand for exactly the pairs that went in.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod build;
+mod node;
+mod stream;
+
+use build::Builder;
+use node::{decode, find_input, output, target, unpack};
+use stream::{after_lo, below_hi, seek, Cursor};
+use build::copy_bytes;
+use std::marker::Model;
+
+/// Why a buffer did not open, or a key was not added.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub enum Error {
+    /// The buffer is of another version: the one expected, and the one found.
+    Version(u64, u64),
+    /// The buffer has no room for a header and a footer, or its footer does not point to the last node.
+    Format(usize),
+    /// A map's builder was given the same key twice in a row.
+    DuplicateKey(Vec<u8>),
+    /// A builder was given a key that comes before the last one: the last one, then this one.
+    OutOfOrder(Vec<u8>, Vec<u8>),
+}
+
+/// An ordered map from byte strings to `u64`, read from its bytes without unpacking them.
+#[derive(Drop)]
+pub struct Map {
+    bytes: Vec<u8>,
+    root: usize,
+    count: usize,
+}
+
+impl Model for Map {
+    ghost Value = { specs.Fst };
+    ghost Map = { λ bytes root count. record { bytes = bytes; root = root; count = count } };
+}
+
+impl Map {
+    /// Opens a buffer that a builder wrote, after checking its length, its version, and that its root is the empty
+    /// node only in a buffer with no other node.
+    pub fn new(bytes: Vec<u8>) -> Result<Map, Error>
+        ensures { result ≡ specs.opened bytes }
+    {
+        let n = bytes.len();
+        if n < 36 {
+            return Err(Error::Format(n));
+        }
+        let version = unpack(&bytes, 0, 8);
+        if version != 3 {
+            return Err(Error::Version(3, version));
+        }
+        let root = unpack(&bytes, n - 12, 8);
+        if root == 0 && n != 36 {
+            return Err(Error::Format(n));
+        }
+        let count = unpack(&bytes, n - 20, 8) as usize;
+        Ok(Map { bytes, root: root as usize, count })
+    }
+
+    /// The value of `key`, if the map has it.
+    pub fn get(&self, key: &[u8]) -> Option<u64>
+        ensures { result ≡ specs.get self.now.bytes self.now.root key.now }
+    {
+        let bs = self.bytes.as_slice();
+        let mut h = match decode(bs, self.root) {
+            None => return None,
+            Some(h) => h,
+        };
+        let mut acc: u64 = 0;
+        for &b in key {
+            let i = match find_input(bs, &h, b) {
+                None => return None,
+                Some(i) => i,
+            };
+            let a = match target(bs, &h, i) {
+                None => return None,
+                Some(a) => a,
+            };
+            let o = output(bs, &h, i);
+            h = match decode(bs, a) {
+                None => return None,
+                Some(h2) => h2,
+            };
+            acc = acc.wrapping_add(o);
+        }
+        if h.is_final { Some(acc.wrapping_add(h.final_out)) } else { None }
+    }
+
+    /// Whether the map has `key`.
+    pub fn contains_key(&self, key: &[u8]) -> bool
+        ensures { result ≡ specs.is_some (specs.get self.now.bytes self.now.root key.now) }
+    {
+        match self.get(key) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// The number of keys, as the footer states it.
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.count }
+    {
+        self.count
+    }
+
+    /// A stream of all pairs, the smallest key first.
+    pub fn stream(&self) -> Stream
+        ensures { result ≡ specs.everything }
+    {
+        Stream {
+            c: Cursor { lo: Vec::new(), lo_incl: true, hi: Vec::new(), has_hi: false, hi_incl: false, done: false },
+        }
+    }
+
+    /// A stream of the pairs between bounds that `ge`, `gt`, `le` and `lt` set; with none, all pairs.
+    pub fn range(&self) -> Stream
+        ensures { result ≡ specs.everything }
+    {
+        self.stream()
+    }
+}
+
+/// The pairs of a map in the order of their keys, between bounds. Unlike the crate's streams, it holds no borrow of
+/// the map: each call of `next` takes it.
+#[derive(Drop)]
+pub struct Stream {
+    c: Cursor,
+}
+
+impl Model for Stream {
+    ghost Value = { specs.Cursor };
+    ghost Stream = { λ c. c };
+}
+
+impl Stream {
+    /// Keys from `k` on.
+    pub fn ge(mut self, k: &[u8]) -> Stream
+        ensures { result ≡ record self { lo = k.now; lo_incl = true } }
+    {
+        self.c.lo = copy_bytes(k);
+        self.c.lo_incl = true;
+        self
+    }
+
+    /// Keys after `k`.
+    pub fn gt(mut self, k: &[u8]) -> Stream
+        ensures { result ≡ record self { lo = k.now; lo_incl = false } }
+    {
+        self.c.lo = copy_bytes(k);
+        self.c.lo_incl = false;
+        self
+    }
+
+    /// Keys up to `k`.
+    pub fn le(mut self, k: &[u8]) -> Stream
+        ensures { result ≡ record self { hi = k.now; has_hi = true; hi_incl = true } }
+    {
+        self.c.hi = copy_bytes(k);
+        self.c.has_hi = true;
+        self.c.hi_incl = true;
+        self
+    }
+
+    /// Keys before `k`.
+    pub fn lt(mut self, k: &[u8]) -> Stream
+        ensures { result ≡ record self { hi = k.now; has_hi = true; hi_incl = false } }
+    {
+        self.c.hi = copy_bytes(k);
+        self.c.has_hi = true;
+        self.c.hi_incl = false;
+        self
+    }
+
+    /// The next pair of `map`, if there is one between the bounds. Each key comes after the one before it.
+    pub fn next(&mut self, map: &Map) -> Option<(Vec<u8>, u64)>
+        ensures { (result, self.new) ≡ specs.next map.now self.old }
+    {
+        if self.c.done {
+            return None;
+        }
+        match seek(&map.bytes, map.root, &self.c.lo, self.c.lo_incl) {
+            None => {
+                self.c.done = true;
+                None
+            }
+            Some((k, v)) => {
+                if below_hi(&self.c, &k) && after_lo(&self.c, &k) {
+                    self.c.lo = copy_bytes(&k);
+                    self.c.lo_incl = false;
+                    Some((k, v))
+                } else {
+                    self.c.done = true;
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// A map in the making: keys go in in order, each with its value, and `into_inner` gives the bytes.
+#[derive(Drop)]
+pub struct MapBuilder {
+    b: Builder,
+}
+
+impl Model for MapBuilder {
+    ghost Value = { specs.Builder };
+    ghost MapBuilder = { λ b. b };
+}
+
+impl MapBuilder {
+    /// A builder with no keys, that has written the header.
+    pub fn new() -> MapBuilder
+        ensures { result ≡ specs.new_builder }
+    {
+        MapBuilder { b: Builder::new() }
+    }
+
+    /// Adds a key and its value. The key must come after the last one: an equal key gives `DuplicateKey`, a smaller
+    /// one `OutOfOrder`, and then the builder is as it was.
+    pub fn insert(&mut self, key: &[u8], value: u64) -> Result<(), Error>
+        ensures { (result, self.new) ≡ specs.step self.old (specs.insert self.old key.now value) }
+    {
+        self.b.insert(key, value)
+    }
+
+    /// Writes the rest of the nodes and the footer, and gives all the bytes.
+    pub fn into_inner(self) -> Vec<u8>
+        ensures { result ≡ specs.finish self }
+    {
+        self.b.finish()
+    }
+}
+
+/// A set in the making: keys go in in order, and `into_inner` gives the bytes.
+#[derive(Drop)]
+pub struct SetBuilder {
+    b: Builder,
+}
+
+impl Model for SetBuilder {
+    ghost Value = { specs.Builder };
+    ghost SetBuilder = { λ b. b };
+}
+
+impl SetBuilder {
+    /// A builder with no keys, that has written the header.
+    pub fn new() -> SetBuilder
+        ensures { result ≡ specs.new_builder }
+    {
+        SetBuilder { b: Builder::new() }
+    }
+
+    /// Adds a key. The key must not come before the last one, which gives `OutOfOrder`; the last key again changes
+    /// nothing.
+    pub fn insert(&mut self, key: &[u8]) -> Result<(), Error>
+        ensures { (result, self.new) ≡ specs.step self.old (specs.add self.old key.now) }
+    {
+        self.b.add(key)
+    }
+
+    /// Writes the rest of the nodes and the footer, and gives all the bytes.
+    pub fn into_inner(self) -> Vec<u8>
+        ensures { result ≡ specs.finish self }
+    {
+        self.b.finish()
+    }
+}
+
+/// An ordered set of byte strings: a map whose values are all 0.
+#[derive(Drop)]
+pub struct Set {
+    map: Map,
+}
+
+impl Model for Set {
+    ghost Value = { specs.Fst };
+    ghost Set = { λ map. map };
+}
+
+impl Set {
+    /// Opens a buffer that a builder wrote, as `Map::new` does.
+    pub fn new(bytes: Vec<u8>) -> Result<Set, Error>
+        ensures { result ≡ specs.opened bytes }
+    {
+        match Map::new(bytes) {
+            Ok(map) => Ok(Set { map }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the set has `key`.
+    pub fn contains(&self, key: &[u8]) -> bool
+        ensures { result ≡ specs.is_some (specs.get self.now.bytes self.now.root key.now) }
+    {
+        self.map.contains_key(key)
+    }
+
+    /// The number of keys, as the footer states it.
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.count }
+    {
+        self.map.len()
+    }
+
+    /// A stream of all keys, the smallest first; its `next` takes `as_map()`.
+    pub fn stream(&self) -> Stream
+        ensures { result ≡ specs.everything }
+    {
+        self.map.stream()
+    }
+
+    /// The map underneath, whose values are 0.
+    pub fn as_map(&self) -> &Map
+        ensures { result.now ≡ self.now }
+    {
+        &self.map
+    }
+}

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="fst-rattle: a small transducer whose paths split and meet again, and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#13262b"/>
+  <g fill="none" stroke="#3f7f86" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 30 H16 V98 H26"/>
+    <path d="M102 30 H112 V98 H102"/>
+  </g>
+  <g transform="translate(0 -8)">
+  <g fill="none" stroke="#6fd3dc" stroke-width="5" stroke-linecap="round">
+    <path d="M36 64 L56 44 L80 44 L94 64"/>
+    <path d="M36 64 L56 84 L80 84 L94 64"/>
+    <path d="M56 44 L80 84"/>
+  </g>
+  <circle cx="36" cy="64" r="7" fill="#6fd3dc"/>
+  <circle cx="56" cy="44" r="6" fill="#6fd3dc"/>
+  <circle cx="56" cy="84" r="6" fill="#6fd3dc"/>
+  <circle cx="80" cy="44" r="6" fill="#6fd3dc"/>
+  <circle cx="80" cy="84" r="6" fill="#6fd3dc"/>
+  <circle cx="94" cy="64" r="8" fill="#13262b" stroke="#d6f6f8" stroke-width="5"/>
+  </g>
+  <path d="M74 98 L82 106 L97 90" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

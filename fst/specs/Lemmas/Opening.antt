@@ -1,0 +1,25 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A buffer that opens is of version 3, has room for its header and footer, and is kept as it was given.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.fst.specs.Format use unpack
+from Rattle.fst.specs.Reading use Fst, opened, version
+from Rattle.fst.types use Error, Format, Version
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+pub opens_version_3 : (bs : List ℕ) (f : Fst) → opened bs ≡ Ok f
+  → (unpack bs 0 8 ≡ version) × (36 ≤ length bs) × (f.bytes ≡ bs)
+unfolding opened
+opens_version_3 bs f e = grind_qf (e)
+
+pub other_versions_refused : (bs : List ℕ) → 36 ≤ length bs → (unpack bs 0 8 ≡ version → ⊥)
+  → opened bs ≡ Err (Version version (unpack bs 0 8))
+unfolding opened
+other_versions_refused bs long other = grind_qf (long, other)
