@@ -1,8 +1,8 @@
 // Copyright 2026 The fst-rattle Authors
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Builds a map of some words to numbers, looks them up, goes through a range, and proves that a stream gives its keys
-//! in order.
+//! Builds a map of some words to numbers, looks them up, goes through a range, and proves that a lookup in a finished
+//! map gives the value that went in, and that a stream gives its keys in order.
 
 #![targets("x86_64-linux")]
 
@@ -24,6 +24,23 @@ pub fn first_two(m: &Map) -> Option<(Vec<u8>, Vec<u8>)>
         return None;
     };
     Some((a, b))
+}
+
+/// Builds a map of one key and looks the key up. If the bytes open, the lookup gives the value. The contract follows
+/// from the theorem `map-get` of the library.
+#[total]
+pub fn one_key(key: &[u8], value: u64) -> Option<Option<u64>>
+    ensures { (x : Option ℕ) → result ≡ Some x → x ≡ Some value }
+{
+    let mut b = MapBuilder::new();
+    if b.insert(key, value).is_err() {
+        return None;
+    }
+    let bytes = b.into_inner();
+    let Ok(m) = Map::new(bytes) else {
+        return None;
+    };
+    Some(m.get(key))
 }
 
 #[unconfined]
@@ -71,5 +88,6 @@ fn main() {
         bad.push(7);
     }
     assert!(Map::new(bad).is_err());
+    assert!(one_key(b"fst", 7) == Some(Some(7)));
     println!("ok");
 }

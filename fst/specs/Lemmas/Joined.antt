@@ -1,0 +1,57 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a finished map answers. A builder that took the pairs `ps` in turn, each insert giving `Ok`, writes bytes in
+-- which `get` finds, for each key, the value of the last pair with that key, and nothing for any other key. A map's
+-- builder refuses a key equal to the last one, so each key went in once.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, finish, new_builder
+from Rattle.fst.specs.Lemmas.Finish use finish-get, finish-grows, root_of
+from Rattle.fst.specs.Lemmas.Keys use eqk, eqk-refl, lk, lookup, lookup-snoc
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Lemmas.Map use Inv, Pairs, fill, fill-ok, new-inv
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Reading use Fst, get, opened, version
+from Rattle.fst.specs.Format use unpack
+from Rattle.fst.types use Error, Format, Version
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `get` on the bytes of a finished builder, at the root that their footer names, is the lookup of the pairs.
+pub finished-get : (ps : List (List ℕ × ℕ)) (b : Builder) → fill new_builder ps ≡ Ok b → Pairs ps
+  → length (finish b) < 2 ^ 64 → (k : List ℕ) → Bytes k → get (finish b) (root_of (finish b)) k ≡ lookup ps k
+finished-get ps b e P small k bk =
+  let small2 : length b.bytes < 2 ^ 64 = omega (finish-grows b, small) in
+  let I : Inv b ([] ++ ps) = fill-ok new_builder b [] ps new-inv e P small2 in
+  finish-get b ps I small k bk
+
+-- A buffer that opens is read at the root that its footer names.
+pub opened-root : (bs : List ℕ) (m : Fst) → opened bs ≡ Ok m → (m.bytes ≡ bs) × (m.root ≡ root_of bs)
+unfolding opened
+opened-root bs m e =
+  bool_cases (ltb (length bs) 36)
+    (λ c1. let e1 : opened bs ≡ Err (Format (length bs)) = rw c1 refl in absurd (cc (sym e1 ∙ e)))
+    (λ c1. bool_cases (eqb (unpack bs 0 8) version)
+      (λ c2. bool_cases (eqb (unpack bs (length bs - 12) 8) 0 && not (eqb (length bs) 36))
+        (λ c3. let e1 : opened bs ≡ Err (Format (length bs)) = rw (c1, c2, c3) refl in absurd (cc (sym e1 ∙ e)))
+        (λ c3.
+          let r : Fst = record { bytes = bs; root = unpack bs (length bs - 12) 8; count = unpack bs (length bs - 20) 8 } in
+          let e1 : opened bs ≡ Ok r = rw (c1, c2, c3) refl in
+          let q : r ≡ m = ap (λ x. elim x [ Ok y ↦ y | Err y ↦ r ]) (sym e1 ∙ e) in
+          (ap (λ x. x.bytes) (sym q), ap (λ x. x.root) (sym q))))
+      (λ c2. let e1 : opened bs ≡ Err (Version version (unpack bs 0 8)) = rw (c1, c2) refl in absurd (cc (sym e1 ∙ e))))
+
+-- The map that the finished bytes open as answers each key with its value, and nothing for any other key.
+pub map-get : (ps : List (List ℕ × ℕ)) (b : Builder) → fill new_builder ps ≡ Ok b → Pairs ps
+  → length (finish b) < 2 ^ 64 → (m : Fst) → opened (finish b) ≡ Ok m
+  → (k : List ℕ) → Bytes k → get m.bytes m.root k ≡ lookup ps k
+map-get ps b e P small m o k bk =
+  let r = opened-root (finish b) m o in
+  rw (r.0, r.1) (finished-get ps b e P small k bk)

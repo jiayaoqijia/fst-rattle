@@ -1,0 +1,106 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The bytes that `finish` writes: the root, read from the footer, answers every key as the frames did.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.crc32c.specs use checksum
+from Rattle.fst.specs.Building use Builder, Frame, Trans, compile, compile_from, finish, frame, freeze_from, pack, tr
+from Rattle.fst.specs.Format use unpack
+from Rattle.fst.specs.Lemmas.Bytes use pack-length, unpack-pack
+from Rattle.fst.specs.Lemmas.Compile use Addr, Compiled, Ext, compile-ok
+from Rattle.fst.specs.Lemmas.Frames use fl, seg, seg-top
+from Rattle.fst.specs.Lemmas.Freezing use CfOut, cf-ext, cf-ok, compile-ext
+from Rattle.fst.specs.Lemmas.Keys use lookup
+from Rattle.fst.specs.Lemmas.Look use Node, follow, look, node-cons, node-nil, tedge
+from Rattle.fst.specs.Lemmas.Many use TransOk
+from Rattle.fst.specs.Lemmas.Map use Inv, ext-len
+from Rattle.fst.specs.Lemmas.Popping use Wf, follow-stable
+from Rattle.fst.specs.Lemmas.Stable use Bytes, look-stable
+from Rattle.fst.specs.Reading use add64, get
+from native.Bool use eqb, leb, ltb
+from native.List use drop, elements, get_or, length, length-append, lengths, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The root that the footer of a buffer names.
+abbrev pub root_of : List ℕ → ℕ
+root_of bs = unpack bs (length bs - 12) 8
+
+pub finish-grows : (st : Builder) → length st.bytes ≤ length (finish st)
+finish-grows st =
+  let st1 : Builder = compile_from (length st.frames) st 0 1 in
+  let f : Frame = frame st1 0 in
+  let stA : Builder = record st1 { frames = take 0 st1.frames } in
+  let ts : List Trans = drop f.start st1.trans in
+  let r : Builder × ℕ = compile stA f.final f.final_out ts in
+  let A : List ℕ = r.0.bytes in
+  let B : List ℕ = pack r.0.len 8 in
+  let Cc : List ℕ = pack r.1 8 in
+  let body : List ℕ = (A ++ B) ++ Cc in
+  let D : List ℕ = pack (checksum body) 4 in
+  let lbs : length (body ++ D) ≡ length A + 20 =
+    length-append body D ∙ ap (λ x. x + length D) (length-append (A ++ B) Cc ∙ ap (λ x. x + length Cc) (length-append A B))
+      ∙ omega (pack-length r.0.len 8, pack-length r.1 8, pack-length (checksum body) 4) in
+  let ef : finish st ≡ body ++ D = refl in
+  let l0 : length st.bytes ≤ length st1.bytes = ext-len st st1 (cf-ext (length st.frames) st 0 1) in
+  let l1 : length st1.bytes ≤ length A = ext-len stA r.0 (compile-ext stA f.final f.final_out ts) in
+  omega (l0, l1, lbs, ap length ef)
+
+pub finish-get : (st : Builder) (ps : List (List ℕ × ℕ)) → Inv st ps → length (finish st) < 2 ^ 64
+  → (k : List ℕ) → Bytes k → get (finish st) (root_of (finish st)) k ≡ lookup ps k
+unfolding fl
+finish-get st ps I small k bk =
+  let wf = I.0 in
+  let st1 : Builder = compile_from (length st.frames) st 0 1 in
+  let f : Frame = frame st1 0 in
+  let stA : Builder = record st1 { frames = take 0 st1.frames } in
+  let ts : List Trans = drop f.start st1.trans in
+  let r : Builder × ℕ = compile stA f.final f.final_out ts in
+  let A : List ℕ = r.0.bytes in
+  let B : List ℕ = pack r.0.len 8 in
+  let Cc : List ℕ = pack r.1 8 in
+  let body : List ℕ = (A ++ B) ++ Cc in
+  let D : List ℕ = pack (checksum body) 4 in
+  let bs : List ℕ = body ++ D in
+  let ef : finish st ≡ bs = refl in
+  let lbs : length bs ≡ length A + 20 =
+    length-append body D ∙ ap (λ x. x + length D) (length-append (A ++ B) Cc ∙ ap (λ x. x + length Cc) (length-append A B))
+      ∙ omega (pack-length r.0.len 8, pack-length r.1 8, pack-length (checksum body) 4) in
+  let eA : Ext stA r.0 = compile-ext stA f.final f.final_out ts in
+  let l1 : length st1.bytes ≤ length A = ext-len stA r.0 eA in
+  let small1 : length st1.bytes < 2 ^ 64 = omega (l1, lbs, small) in
+  let CF : CfOut st 0 1 st1 = cf-ok (length st.frames) st 0 1 wf (omega wf.0) (omega) (λ h. absurd (cc (sym h ∙ I.1))) (λ h. refl) small1 in
+  let w1 = CF.0 in
+  let s0 = w1.1 0 (omega CF.2) in
+  let z : length st1.frames - 1 ≡ 0 = omega CF.2 in
+  let s1 : (frame st1 (length st1.frames - 1)).start ≤ length st1.trans =
+    subst (λ n. (frame st1 n).start ≤ length st1.trans) (sym z) (omega (s0.0, s0.1)) in
+  let sg : seg st1 0 ≡ ts = ap (seg st1) (sym z) ∙ seg-top st1 (omega CF.2) s1 ∙ ap (λ n. drop (frame st1 n).start st1.trans) z in
+  let tok : TransOk (length st1.bytes) ts = subst (TransOk (length st1.bytes)) sg (w1.2 0 (omega CF.2)) in
+  let fv = w1.4 0 (omega CF.2) in
+  let Cmp : Compiled stA f.final f.final_out ts r = compile-ok stA f.final f.final_out ts w1.6 w1.7 w1.8 small1 tok fv.0 fv.1 in
+  let rl : r.1 < length A = elim Cmp.4 [ inl zz ↦ omega (zz, l1, w1.8) | inr p ↦ p.1 ] in
+  let r64 : r.1 < 2 ^ 64 = omega (rl, lbs, small) in
+  let as1 : bs ≡ (A ++ B) ++ (Cc ++ D) = append_assoc (A ++ B) Cc D in
+  let idx : length bs - 12 ≡ length (A ++ B) = omega (lbs, length-append A B, pack-length r.0.len 8) in
+  let md : r.1 % 2 ^ (8 * 8) ≡ r.1 = grind (r64) in
+  let root : root_of bs ≡ r.1 =
+    ap (λ x. unpack x (length bs - 12) 8) as1 ∙ ap (λ n. unpack ((A ++ B) ++ (Cc ++ D)) n 8) idx ∙ unpack-pack (A ++ B) D r.1 8 ∙ md in
+  let M : List ℕ = B ++ (Cc ++ D) in
+  let bsA : bs ≡ A ++ M = as1 ∙ append_assoc A B (Cc ++ D) in
+  let g1 : get bs (root_of bs) k ≡ look bs r.1 0 k = ap (λ a. look bs a 0 k) root in
+  let g2 : look bs r.1 0 k ≡ look A r.1 0 k = ap (λ x. look x r.1 0 k) bsA ∙ look-stable A M k r.1 0 rl bk in
+  let g3 : look A r.1 0 k ≡ fl st1 1 0 0 k =
+    elim k as (λ k2. Bytes k2 → look A r.1 0 k2 ≡ fl st1 1 0 0 k2) [
+      [] ↦ λ bk2. node-nil A r.1 f.final f.final_out ts 0 Cmp.1
+    | b ∷ k2 ↦ λ bk2.
+        let fo1 : follow A 0 k2 (tedge ts b) ≡ follow st1.bytes 0 k2 (tedge ts b) =
+          ap (λ x. follow x 0 k2 (tedge ts b)) eA.1
+            ∙ follow-stable st1.bytes eA.0 ts 0 b k2 (λ kk lk. elim (tok.2 kk lk) [ inl zz ↦ omega (zz, w1.8) | inr p ↦ p.1 ]) bk2.1 in
+        let fe : fl st1 1 0 0 (b ∷ k2) ≡ follow st1.bytes 0 k2 (tedge ts b) = rw (sg, CF.8) refl in
+        node-cons A r.1 f.final f.final_out ts 0 b k2 Cmp.1 bk2.0 ∙ fo1 ∙ sym fe ] bk in
+  g1 ∙ g2 ∙ g3 ∙ CF.13 k 0 0 1 (omega) bk ∙ I.5 k bk

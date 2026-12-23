@@ -1,0 +1,202 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `compile` gives: an address that reads as the node it was given, whether it wrote the node or shared one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Trans, compile, node_bytes, row, same, tr
+from Rattle.fst.specs.Format use Header, decode, empty_final, find_input, input, output, target
+from Rattle.fst.specs.Lemmas.Look use Node, edge, find, tedge
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases, node-rt
+from Rattle.fst.specs.Lemmas.Sharing use Reads, node_bytes_some, same_reads
+from Rattle.fst.specs.Lemmas.Stable use
+    decode-shape, decode-stable, input-stable, node-stable, output-stable, shape, target-stable
+from Rattle.fst.specs.Lemmas.Written use Full, full-node
+from native.Bool use eqb, leb, ltb
+from native.List use
+    get_or, get_or-eq_default, get_or-set-ne, get_or-set_same, length, length-append, length-set, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One reading of an address
+
+pub tedge-same : (ts us : List Trans) (b : ℕ) → length ts ≡ length us
+  → ((k : ℕ) → k < length ts → ((tr ts k).inp ≡ (tr us k).inp) × ((tr ts k).out ≡ (tr us k).out) × ((tr ts k).addr ≡ (tr us k).addr))
+  → tedge ts b ≡ tedge us b
+tedge-same [] [] b l f = refl
+tedge-same [] (u ∷ us) b l f = absurd (omega l)
+tedge-same (t ∷ ts) [] b l f = absurd (omega l)
+tedge-same (t ∷ ts) (u ∷ us) b l f =
+  let f0 = f 0 (omega) in
+  let ih : tedge ts b ≡ tedge us b = tedge-same ts us b (omega l) (λ k lt. f (suc k) (omega lt)) in
+  bool_cases (eqb t.inp b)
+    (λ e. let e2 : eqb u.inp b ≡ true = sym (ap (λ x. eqb x b) f0.0) ∙ e in rw (e, e2, f0.1, f0.2) refl)
+    (λ e. let e2 : eqb u.inp b ≡ false = sym (ap (λ x. eqb x b) f0.0) ∙ e in rw (e, e2) ih)
+
+-- An address reads as a node faithfully if every reading of it, transition by transition, is the node.
+abbrev pub Faith : List ℕ → ℕ → Type 0
+Faith bs v = (fin : Bool) (fo : ℕ) (ts : List Trans) → Reads bs v fin fo ts → Node bs v fin fo ts
+
+pub full-faith : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → Full bs a fin fo ts → Faith bs a
+full-faith bs a fin fo ts f fin2 fo2 us r =
+  let hh : f.0 ≡ r.0 = cc (sym f.1 ∙ r.1) in
+  let h : Header = f.0 in
+  let fi : h.final ≡ fin2 = ap (λ x. x.final) hh ∙ r.2 in
+  let fx : h.final_out ≡ fo2 = ap (λ x. x.final_out) hh ∙ r.3 in
+  let ln : length ts ≡ length us = sym f.4 ∙ ap (λ x. x.ntrans) hh ∙ r.4 in
+  let same_k : (k : ℕ) → k < length ts →
+      ((tr ts k).inp ≡ (tr us k).inp) × ((tr ts k).out ≡ (tr us k).out) × ((tr ts k).addr ≡ (tr us k).addr) = λ k lt.
+    let p = f.5 k lt in
+    let q = subst (λ x. (input bs x k ≡ (tr us k).inp) × (output bs x k ≡ (tr us k).out) × (target bs x k ≡ some (tr us k).addr))
+      (sym hh) (r.5 k (omega (lt, ln))) in
+    (sym p.0 ∙ q.0, sym p.1 ∙ q.1, cc (sym p.2 ∙ q.2)) in
+  (h, f.1, fi, fx, λ b lb. f.6 b lb ∙ tedge-same ts us b ln same_k)
+
+-- The empty final node at address 0.
+pub faith-zero : (bs : List ℕ) → Faith bs 0
+unfolding decode find_input
+faith-zero bs fin fo ts r =
+  let hh : r.0 ≡ empty_final = cc (sym r.1 ∙ refl) in
+  let l0 : length ts ≡ 0 = sym r.4 ∙ ap (λ x. x.ntrans) hh in
+  (r.0, r.1, r.2, r.3, λ b lb. rw hh (empty b l0))
+  where
+    empty : (b : ℕ) → length ts ≡ 0 → edge bs empty_final b ≡ tedge ts b
+    empty b l0 = go ts l0
+      where
+        go : (us : List Trans) → length us ≡ 0 → edge bs empty_final b ≡ tedge us b
+        go [] e = refl
+        go (u ∷ us) e = absurd (omega e)
+
+-- A reading in a longer buffer is one in the shorter.
+pub reads-shrink : (bs m : List ℕ) (v : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → v < length bs
+  → Reads (bs ++ m) v fin fo ts → Reads bs v fin fo ts
+reads-shrink bs m v fin fo ts lt r =
+  let D : decode bs v ≡ some r.0 = sym (decode-stable bs m v lt) ∙ r.1 in
+  let sh : shape bs v r.0 = decode-shape bs v r.0 D in
+  (r.0, D, r.2, r.3, r.4, λ k lk.
+    let k3 : r.0.kind < 3 =
+      let c : (r.0.kind < 3) ⊎ (r.0.kind ≡ 3) = omega sh.1 in
+      elim c [ inl l ↦ l | inr q ↦ absurd (omega (lk, r.4, (sh.6 q).1)) ] in
+    let ln : k < r.0.ntrans = omega (lk, r.4) in
+    let p = r.5 k lk in
+    (sym (input-stable bs m v r.0 k sh k3 ln) ∙ p.0, sym (output-stable bs m v r.0 k sh k3 ln) ∙ p.1,
+     sym (target-stable bs m v r.0 k sh k3 ln) ∙ p.2))
+
+abbrev pub Addr : List ℕ → ℕ → Type 0
+Addr bs v = (v ≡ 0) ⊎ ((16 ≤ v) × (v < length bs))
+
+abbrev pub Good : List ℕ → ℕ → Type 0
+Good bs v = Addr bs v × Faith bs v
+
+pub good-stable : (bs m : List ℕ) (v : ℕ) → Good bs v → Good (bs ++ m) v
+good-stable bs m v g =
+  let L : length (bs ++ m) ≡ length bs + length m = length-append bs m in
+  elim g.0 [
+    inl z ↦ (inl z, subst (Faith (bs ++ m)) (sym z) (faith-zero (bs ++ m)))
+  | inr p ↦ (inr (p.0, omega (p.1, L)), λ fin fo ts r.
+      node-stable bs m v fin fo ts p.1 (g.1 fin fo ts (reads-shrink bs m v fin fo ts p.1 r))) ]
+
+-- ---- The registry
+
+abbrev pub RegOk : Builder → Type 0
+RegOk st = (i : ℕ) → (get_or st.registry i 0 ≡ 1) ⊎ Good st.bytes (get_or st.registry i 0)
+
+pub get_or-set-either : (l : List ℕ) (j x i : ℕ) → (get_or (set l j x) i 0 ≡ x) ⊎ (get_or (set l j x) i 0 ≡ get_or l i 0)
+get_or-set-either l j x i =
+  let c : (i ≡ j) ⊎ (i ≢ j) = dec i j in
+  elim c [
+    inl q ↦
+      let c2 : (j < length l) ⊎ (length l ≤ j) = omega in
+      elim c2 [
+        inl lt ↦ inl (ap (λ k. get_or (set l j x) k 0) q ∙ get_or-set_same l j x 0 lt)
+      | inr ge ↦ inr (get_or-eq_default (set l j x) 0 (omega (ge, q, length-set l j x)) ∙ sym (get_or-eq_default l 0 (omega (ge, q)))) ]
+  | inr ne ↦ inr (get_or-set-ne l j i x 0 (λ e. ne (sym e))) ]
+  where
+    dec : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+    dec a b = omega
+
+-- ---- Compiling one node
+
+abbrev pub LastOk : Builder → Type 0
+LastOk st = (st.last_addr ≡ 1) ⊎ (st.last_addr + 1 ≡ length st.bytes)
+
+abbrev pub Ext : Builder → Builder → Type 0
+Ext st st2 = (m : List ℕ) × (st2.bytes ≡ st.bytes ++ m)
+
+-- What `compile` leaves: the bytes extended, the address of the node, the registry and the last address kept right,
+-- and the rest of the builder as it was.
+abbrev pub Compiled : Builder → Bool → ℕ → List Trans → Builder × ℕ → Type 0
+Compiled st fin fo ts r =
+  Ext st r.0 × Node r.0.bytes r.1 fin fo ts × RegOk r.0 × LastOk r.0 × Addr r.0.bytes r.1
+    × (r.0.frames ≡ st.frames) × (r.0.trans ≡ st.trans) × (r.0.len ≡ st.len) × (r.0.has_last ≡ st.has_last)
+    × (r.0.last ≡ st.last)
+
+pub compile-ok : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans) → RegOk st → LastOk st
+  → 16 ≤ length st.bytes → length st.bytes < 2 ^ 64 → TransOk (length st.bytes) ts → fo < 2 ^ 64 → (fin ≡ false → fo ≡ 0)
+  → Compiled st fin fo ts (compile st fin fo ts)
+compile-ok st fin fo ts reg lst big small tok fos nf =
+  let r : ℕ = row fin fo ts in
+  let c0 : ℕ = get_or st.registry (2 * r) 0 in
+  let c1 : ℕ = get_or st.registry (2 * r + 1) 0 in
+  bool_cases (fin && eqb (length ts) 0 && eqb fo 0)
+    (λ z.
+      let e : compile st fin fo ts ≡ (st, 0) = grind_qf (z) in
+      let f1 : fin ≡ true = grind_qf (z) in
+      let l0 : length ts ≡ 0 = grind (z) in
+      let o0 : fo ≡ 0 = grind (z) in
+      let rd : Reads st.bytes 0 fin fo ts = (empty_final, unfold decode in refl, sym f1, sym o0, sym l0, λ k lt. absurd (omega (lt, l0))) in
+      let m0 : List ℕ = [] in
+      subst (Compiled st fin fo ts) (sym e)
+        ((m0, sym (append-nil st.bytes)), faith-zero st.bytes fin fo ts rd, reg, lst, inl refl, refl, refl, refl, refl, refl))
+    (λ z. bool_cases (not (eqb c0 1) && same st.bytes c0 fin fo ts)
+      (λ t0.
+        let e : compile st fin fo ts ≡ (st, c0) = grind_qf (z, t0) in
+        let n1 : eqb c0 1 ≡ false = grind_qf (t0) in
+        let sm : same st.bytes c0 fin fo ts ≡ true = grind_qf (t0) in
+        let g : Good st.bytes c0 = elim (reg (2 * r)) [ inl one ↦ let tt1 : eqb c0 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+        let m0 : List ℕ = [] in
+        subst (Compiled st fin fo ts) (sym e)
+          ((m0, sym (append-nil st.bytes)), g.1 fin fo ts (same_reads st.bytes c0 fin fo ts sm), reg, lst, g.0,
+           refl, refl, refl, refl, refl))
+      (λ t0. bool_cases (not (eqb c1 1) && same st.bytes c1 fin fo ts)
+        (λ t1.
+          let st2 : Builder = record st { registry = set (set st.registry (2 * r) c1) (2 * r + 1) c0 } in
+          let e : compile st fin fo ts ≡ (st2, c1) = grind_qf (z, t0, t1) in
+          let n1 : eqb c1 1 ≡ false = grind_qf (t1) in
+          let sm : same st.bytes c1 fin fo ts ≡ true = grind_qf (t1) in
+          let g : Good st.bytes c1 = elim (reg (2 * r + 1)) [ inl one ↦ let tt1 : eqb c1 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+          let reg2 : RegOk st2 = λ i.
+            elim (get_or-set-either (set st.registry (2 * r) c1) (2 * r + 1) c0 i) [
+              inl q ↦ subst (λ v. (v ≡ 1) ⊎ Good st.bytes v) (sym q) (reg (2 * r))
+            | inr q ↦ elim (get_or-set-either st.registry (2 * r) c1 i) [
+                inl q2 ↦ subst (λ v. (v ≡ 1) ⊎ Good st.bytes v) (sym (q ∙ q2)) (reg (2 * r + 1))
+              | inr q2 ↦ subst (λ v. (v ≡ 1) ⊎ Good st.bytes v) (sym (q ∙ q2)) (reg i) ] ] in
+          let m0 : List ℕ = [] in
+          subst (Compiled st fin fo ts) (sym e)
+            ((m0, sym (append-nil st.bytes)), g.1 fin fo ts (same_reads st.bytes c1 fin fo ts sm), reg2, lst, g.0,
+             refl, refl, refl, refl, refl))
+        (λ t1.
+          let nb : List ℕ = node_bytes st.last_addr (length st.bytes) fin fo ts in
+          let B : List ℕ = st.bytes ++ nb in
+          let a : ℕ = length B - 1 in
+          let st2 : Builder = record st {
+            bytes = B; last_addr = a; registry = set (set st.registry (2 * r + 1) c0) (2 * r) a } in
+          let e : compile st fin fo ts ≡ (st2, a) = grind_qf (z, t0, t1) in
+          let F : Full B a fin fo ts = node-rt st.bytes st.last_addr fin fo ts big small lst tok fos nf in
+          let LB : length B ≡ length st.bytes + length nb = length-append st.bytes nb in
+          let n1 : 1 ≤ length nb = node_bytes_some st.last_addr (length st.bytes) fin fo ts in
+          let ga : Good B a = (inr (omega (LB, n1, big), omega (LB, n1)), full-faith B a fin fo ts F) in
+          let reg2 : RegOk st2 = λ i.
+            elim (get_or-set-either (set st.registry (2 * r + 1) c0) (2 * r) a i) [
+              inl q ↦ inr (subst (Good B) (sym q) ga)
+            | inr q ↦
+                let keep : (v : ℕ) → (v ≡ 1) ⊎ Good st.bytes v → (v ≡ 1) ⊎ Good B v = λ v w.
+                  elim w [ inl one ↦ inl one | inr gg ↦ inr (good-stable st.bytes nb v gg) ] in
+                elim (get_or-set-either st.registry (2 * r + 1) c0 i) [
+                  inl q2 ↦ subst (λ v. (v ≡ 1) ⊎ Good B v) (sym (q ∙ q2)) (keep c0 (reg (2 * r)))
+                | inr q2 ↦ subst (λ v. (v ≡ 1) ⊎ Good B v) (sym (q ∙ q2)) (keep (get_or st.registry i 0) (reg i)) ] ] in
+          subst (Compiled st fin fo ts) (sym e)
+            ((nb, refl), full-node B a fin fo ts F, reg2, inr (omega (LB, n1)), ga.0, refl, refl, refl, refl, refl))))

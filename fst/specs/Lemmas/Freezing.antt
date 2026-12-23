@@ -1,0 +1,325 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Writing the frames above one frame, the deepest first, keeps what the frames stand for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use
+    Builder, Frame, Trans, compile, compile_from, no_trans, node_bytes, same, empty_frame, frame, frame_end, freeze_top, pop_compile, row, tr
+from Rattle.fst.specs.Lemmas.Compile use Addr, Ext, Good, LastOk, RegOk
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, fl-sim, freeze_top-fl, frozen, ft-facts, seg, seg-top
+from Rattle.fst.specs.Lemmas.Look use follow, look, tedge
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Popping use Wf, pop1, pop1-ok
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-append_of_le, elements, get_or, get_or-append, get_or-append_right, get_or-set-ne, get_or-set_same, length, length-append, length-drop,
+    length-set, lengths, set, take, take-append_of_le, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The bytes only grow
+
+pub ext-refl : (st st2 : Builder) → st2.bytes ≡ st.bytes → Ext st st2
+ext-refl st st2 e = let m0 : List ℕ = [] in (m0, e ∙ sym (append-nil st.bytes))
+
+pub ext-trans : (s1 s2 s3 : Builder) → Ext s1 s2 → Ext s2 s3 → Ext s1 s3
+ext-trans s1 s2 s3 e1 e2 = (e1.0 ++ e2.0, e2.1 ∙ ap (λ x. x ++ e2.0) e1.1 ∙ append_assoc s1.bytes e1.0 e2.0)
+
+pub ext-length : (s1 s2 : Builder) → Ext s1 s2 → length s1.bytes ≤ length s2.bytes
+ext-length s1 s2 e = omega (ap length e.1 ∙ length-append s1.bytes e.0)
+
+pub compile-ext : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans) → Ext st (compile st fin fo ts).0
+compile-ext st fin fo ts =
+  let r : ℕ = row fin fo ts in
+  let c0 : ℕ = get_or st.registry (2 * r) 0 in
+  let c1 : ℕ = get_or st.registry (2 * r + 1) 0 in
+  bool_cases (fin && eqb (length ts) 0 && eqb fo 0)
+    (λ z. ext-refl st (compile st fin fo ts).0 (grind_qf (z)))
+    (λ z. bool_cases (not (eqb c0 1) && same st.bytes c0 fin fo ts)
+      (λ t0. ext-refl st (compile st fin fo ts).0 (grind_qf (z, t0)))
+      (λ t0. bool_cases (not (eqb c1 1) && same st.bytes c1 fin fo ts)
+        (λ t1. ext-refl st (compile st fin fo ts).0 (grind_qf (z, t0, t1)))
+        (λ t1. (node_bytes st.last_addr (length st.bytes) fin fo ts, grind_qf (z, t0, t1)))))
+
+pub freeze_top-bytes : (st : Builder) (a : ℕ) → (freeze_top st a).bytes ≡ st.bytes
+freeze_top-bytes st a = bool_cases (frame st (length st.frames - 1)).has_last (λ e. rw e refl) (λ e. rw e refl)
+
+pub pop1-ext : (st : Builder) → Ext st (pop1 st).0
+pop1-ext st =
+  let f : Frame = frame st (length st.frames - 1) in
+  compile-ext (record st { frames = take (length st.frames - 1) st.frames }) f.final f.final_out (drop f.start st.trans)
+
+pub pop-is : (st : Builder) (a : ℕ) → pop_compile st a ≡ pop1 (cond (eqb a 1) st (freeze_top st a))
+pop-is st a = refl
+
+pub cf-ext : (fuel : ℕ) (st : Builder) (i a : ℕ) → Ext st (compile_from fuel st i a)
+unfolding compile_from
+cf-ext zero st i a = ext-refl st (freeze_top st a) (freeze_top-bytes st a)
+cf-ext (suc fuel) st i a =
+  bool_cases (ltb (i + 1) (length st.frames))
+    (λ e.
+      let st1 : Builder = cond (eqb a 1) st (freeze_top st a) in
+      let b1 : st1.bytes ≡ st.bytes = bool_cases (eqb a 1) (λ e1. rw e1 refl) (λ e1. rw e1 (freeze_top-bytes st a)) in
+      let r : Builder × ℕ = pop1 st1 in
+      rw e (ext-trans st r.0 (compile_from fuel r.0 i r.1)
+        (ext-trans st st1 r.0 (ext-refl st st1 b1) (pop1-ext st1)) (cf-ext fuel r.0 i r.1)))
+    (λ e. rw e (ext-refl st (freeze_top st a) (freeze_top-bytes st a)))
+
+-- With no last transition on the top frame, where it would lead does not matter.
+pub fl-pend : (st : Builder) (p q : ℕ) (key : List ℕ) (j acc : ℕ) → j < length st.frames
+  → (frame st (length st.frames - 1)).has_last ≡ false → fl st p j acc key ≡ fl st q j acc key
+unfolding fl
+fl-pend st p q [] j acc lt hl = refl
+fl-pend st p q (b ∷ key) j acc lt hl =
+  let c : (j + 1 < length st.frames) ⊎ (j + 1 ≡ length st.frames) = omega lt in
+  elim c [
+    inl l ↦
+      let lt1 : ltb (j + 1) (length st.frames) ≡ true = grind (l) in
+      rw (lt1, fl-pend st p q key (j + 1) (add64 acc (frame st j).last_out) l hl) refl
+  | inr e ↦
+      let hj : (frame st j).has_last ≡ false = subst (λ x. (frame st x).has_last ≡ false) (omega e) hl in
+      rw hj refl ]
+
+pub tr-snoc : (ts : List Trans) (t : Trans) (k : ℕ) → k < length ts + 1
+  → ((k < length ts) × (tr (ts ++ (t ∷ [])) k ≡ tr ts k)) ⊎ ((k ≡ length ts) × (tr (ts ++ (t ∷ [])) k ≡ t))
+tr-snoc ts t k lt =
+  let c : (k < length ts) ⊎ (k ≡ length ts) = omega lt in
+  elim c [
+    inl l ↦ inl (l, get_or-append ts (t ∷ []) no_trans k l)
+  | inr q ↦
+      let e : k - length ts ≡ 0 = omega q in
+      inr (q, get_or-append_right ts (t ∷ []) no_trans k (omega q) ∙ ap (λ x. get_or (t ∷ []) x no_trans) e) ]
+
+pub transok-snoc : (s : ℕ) (ts : List Trans) (t : Trans) → TransOk s ts → t.inp < 256
+  → ((k : ℕ) → k < length ts → (tr ts k).inp < t.inp) → t.out < 2 ^ 64 → ((t.addr ≡ 0) ⊎ ((16 ≤ t.addr) × (t.addr < s)))
+  → TransOk s (ts ++ (t ∷ []))
+transok-snoc s ts t ok i256 below o64 ad =
+  let L : length (ts ++ (t ∷ [])) ≡ length ts + 1 = length-append ts (t ∷ []) in
+  ( ( λ k lt. elim (tr-snoc ts t k (omega (lt, L))) [
+        inl p ↦ subst (λ x. x.inp < 256) (sym p.1) (ok.0.0 k p.0)
+      | inr p ↦ subst (λ x. x.inp < 256) (sym p.1) i256 ]
+    , λ j k ljk lk. elim (tr-snoc ts t k (omega (lk, L))) [
+        inl p ↦ elim (tr-snoc ts t j (omega (ljk, lk, L))) [
+            inl q ↦ subst (λ x. x.inp < (tr (ts ++ (t ∷ [])) k).inp) (sym q.1)
+              (subst (λ x. (tr ts j).inp < x.inp) (sym p.1) (ok.0.1 j k ljk p.0))
+          | inr q ↦ absurd (omega (q.0, ljk, p.0)) ]
+      | inr p ↦ elim (tr-snoc ts t j (omega (ljk, lk, L))) [
+            inl q ↦ subst (λ x. x.inp < (tr (ts ++ (t ∷ [])) k).inp) (sym q.1)
+              (subst (λ x. (tr ts j).inp < x.inp) (sym p.1) (below j q.0))
+          | inr q ↦ absurd (omega (q.0, ljk, p.0)) ] ] )
+  , λ k lt. elim (tr-snoc ts t k (omega (lt, L))) [
+        inl p ↦ subst (λ x. x.out < 2 ^ 64) (sym p.1) (ok.1 k p.0)
+      | inr p ↦ subst (λ x. x.out < 2 ^ 64) (sym p.1) o64 ]
+  , λ k lt. elim (tr-snoc ts t k (omega (lt, L))) [
+        inl p ↦ subst (λ x. (x.addr ≡ 0) ⊎ ((16 ≤ x.addr) × (x.addr < s))) (sym p.1) (ok.2 k p.0)
+      | inr p ↦ subst (λ x. (x.addr ≡ 0) ⊎ ((16 ≤ x.addr) × (x.addr < s))) (sym p.1) ad ] )
+
+pub freeze_top-wf : (st : Builder) (a : ℕ) → Wf st → (frame st (length st.frames - 1)).has_last ≡ true
+  → Addr st.bytes a → Wf (freeze_top st a)
+freeze_top-wf st a wf hl ad =
+  let st2 : Builder = freeze_top st a in
+  let L : ℕ = length st.frames in
+  let i : ℕ = L - 1 in
+  let F = ft-facts st a wf.0 wf.1 hl in
+  let t : Trans = frozen st a in
+  let w4 = wf.3 i (omega wf.0) hl in
+  let LT : length st2.trans ≡ length st.trans + 1 = ap length F.8 ∙ length-append st.trans (t ∷ []) in
+  let fe_i : frame_end st2 i ≡ length st2.trans = grind_qf (F.0, wf.0) in
+  let fe_j : (j : ℕ) → j < i → frame_end st2 j ≡ frame_end st j = λ j l.
+    let c : (j + 1 < i) ⊎ (j + 1 ≡ i) = omega l in
+    elim c [
+      inl l2 ↦
+        let e2 : frame_end st2 j ≡ (frame st2 (j + 1)).start = grind_qf (F.0, l2, wf.0) in
+        let e1 : frame_end st j ≡ (frame st (j + 1)).start = grind_qf (l2, wf.0) in
+        e2 ∙ ap (λ x. x.start) (F.1 (j + 1) l2) ∙ sym e1
+    | inr q ↦
+        let e2 : frame_end st2 j ≡ (frame st2 (j + 1)).start = grind_qf (F.0, q, wf.0) in
+        let e1 : frame_end st j ≡ (frame st (j + 1)).start = grind_qf (q, wf.0) in
+        e2 ∙ ap (λ x. (frame st2 x).start) q ∙ F.2 ∙ ap (λ x. (frame st x).start) (sym q) ∙ sym e1 ] in
+  let cases : (j : ℕ) → j < L → (j < i) ⊎ (j ≡ i) = λ j l. omega l in
+  ( omega (F.0, wf.0)
+  , (λ j l. elim (cases j (omega (l, F.0))) [
+        inl l2 ↦ let sj = wf.1 j (omega l2) in
+          (omega (ap (λ x. x.start) (F.1 j l2), fe_j j l2, sj.0), omega (fe_j j l2, sj.1, LT))
+      | inr q ↦ let si = wf.1 i (omega wf.0) in
+          subst (λ x. ((frame st2 x).start ≤ frame_end st2 x) × (frame_end st2 x ≤ length st2.trans)) (sym q)
+            (omega (F.2, fe_i, LT, si.0, si.1), omega fe_i) ])
+  , (λ j l. elim (cases j (omega (l, F.0))) [
+        inl l2 ↦ subst (λ g. TransOk (length st2.bytes) g) (sym (F.6 j l2))
+          (subst (λ bs. TransOk (length bs) (seg st j)) (sym F.9) (wf.2 j (omega l2)))
+      | inr q ↦ subst (λ x. TransOk (length st2.bytes) (seg st2 x)) (sym q)
+          (subst (λ g. TransOk (length st2.bytes) g) (sym F.7)
+            (subst (λ bs. TransOk (length bs) (seg st i ++ (t ∷ []))) (sym F.9)
+              (transok-snoc (length st.bytes) (seg st i) t (wf.2 i (omega wf.0)) w4.1 w4.0 w4.2
+                (elim ad [ inl z ↦ inl z | inr p ↦ inr p ])))) ])
+  , (λ j l hj. elim (cases j (omega (l, F.0))) [
+        inl l2 ↦
+          let r = wf.3 j (omega l2) (sym (ap (λ x. x.has_last) (F.1 j l2)) ∙ hj) in
+          subst (λ g. ((k : ℕ) → k < length g → (tr g k).inp < (frame st2 j).last_inp) × ((frame st2 j).last_inp < 256)
+              × ((frame st2 j).last_out < 2 ^ 64)) (sym (F.6 j l2))
+            (subst (λ fr. ((k : ℕ) → k < length (seg st j) → (tr (seg st j) k).inp < fr.last_inp) × (fr.last_inp < 256)
+              × (fr.last_out < 2 ^ 64)) (sym (F.1 j l2)) r)
+      | inr q ↦ absurd (cc (sym (subst (λ x. (frame st2 x).has_last ≡ false) (sym q) F.5) ∙ hj)) ])
+  , (λ j l. elim (cases j (omega (l, F.0))) [
+        inl l2 ↦ subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym (F.1 j l2)) (wf.4 j (omega l2))
+      | inr q ↦ let w5 = wf.4 i (omega wf.0) in
+          subst (λ x. ((frame st2 x).final_out < 2 ^ 64) × ((frame st2 x).final ≡ false → (frame st2 x).final_out ≡ 0)) (sym q)
+            (omega (F.4, w5.0), λ e. F.4 ∙ w5.1 (sym F.3 ∙ e)) ])
+  , (λ j l. ap (λ x. x.has_last) (F.1 j (omega (l, F.0))) ∙ wf.5 j (omega (l, F.0)))
+  , (λ c. subst (λ reg. (get_or reg c 0 ≡ 1) ⊎ Good st2.bytes (get_or reg c 0)) (sym F.10)
+        (subst (λ bs. (get_or st.registry c 0 ≡ 1) ⊎ Good bs (get_or st.registry c 0)) (sym F.9) (wf.6 c)))
+  , subst (λ x. (x ≡ 1) ⊎ (x + 1 ≡ length st2.bytes)) (sym F.11) (subst (λ bs. (st.last_addr ≡ 1) ⊎ (st.last_addr + 1 ≡ length bs)) (sym F.9) wf.7)
+  , omega (ap length F.9, wf.8) )
+
+-- Freezing the top frame's last transition, if it has one, before writing it.
+abbrev pub prep : Builder → ℕ → Builder
+prep st a = cond (eqb a 1) st (freeze_top st a)
+
+pub prep-ok : (st : Builder) (a q : ℕ) → Wf st
+  → ((frame st (length st.frames - 1)).has_last ≡ true → Addr st.bytes a)
+  → ((frame st (length st.frames - 1)).has_last ≡ false → a ≡ 1)
+  → let st1 : Builder = prep st a in
+    let i : ℕ = length st.frames - 1 in
+    Wf st1 × (length st1.frames ≡ length st.frames) × ((frame st1 i).has_last ≡ false)
+    × ((j : ℕ) → j < i → frame st1 j ≡ frame st j) × ((j : ℕ) → j < i → seg st1 j ≡ seg st j)
+    × ((frame st1 i).start ≡ (frame st i).start) × ((frame st1 i).final ≡ (frame st i).final)
+    × ((frame st1 i).final_out ≡ (frame st i).final_out)
+    × ((X : ℕ) → ((k : ℕ) → k < length (seg st i) → (tr (seg st i) k).inp < X)
+        → ((frame st i).has_last ≡ true → (frame st i).last_inp < X)
+        → (k : ℕ) → k < length (seg st1 i) → (tr (seg st1 i) k).inp < X)
+    × (st1.bytes ≡ st.bytes) × (st1.has_last ≡ st.has_last) × (st1.last ≡ st.last) × (st1.len ≡ st.len)
+    × ((key : List ℕ) (j acc : ℕ) → j < length st.frames → fl st1 q j acc key ≡ fl st a j acc key)
+    × (prep st a ≡ freeze_top st a)
+prep-ok st a q wf yh nh =
+  let i : ℕ = length st.frames - 1 in
+  bool_cases (frame st i).has_last
+    (λ hl.
+      let ad : Addr st.bytes a = yh hl in
+      let n1 : eqb a 1 ≡ false = elim ad [ inl z ↦ grind (z) | inr p ↦ grind (p.0) ] in
+      let e : prep st a ≡ freeze_top st a = rw n1 refl in
+      let F = ft-facts st a wf.0 wf.1 hl in
+      let w4 = wf.3 i (omega wf.0) hl in
+      let t : Trans = frozen st a in
+      subst (λ s1. Wf s1 × (length s1.frames ≡ length st.frames) × ((frame s1 i).has_last ≡ false)
+          × ((j : ℕ) → j < i → frame s1 j ≡ frame st j) × ((j : ℕ) → j < i → seg s1 j ≡ seg st j)
+          × ((frame s1 i).start ≡ (frame st i).start) × ((frame s1 i).final ≡ (frame st i).final)
+          × ((frame s1 i).final_out ≡ (frame st i).final_out)
+          × ((X : ℕ) → ((k : ℕ) → k < length (seg st i) → (tr (seg st i) k).inp < X)
+              → ((frame st i).has_last ≡ true → (frame st i).last_inp < X)
+              → (k : ℕ) → k < length (seg s1 i) → (tr (seg s1 i) k).inp < X)
+          × (s1.bytes ≡ st.bytes) × (s1.has_last ≡ st.has_last) × (s1.last ≡ st.last) × (s1.len ≡ st.len)
+          × ((key : List ℕ) (j acc : ℕ) → j < length st.frames → fl s1 q j acc key ≡ fl st a j acc key)
+          × (prep st a ≡ freeze_top st a)) (sym e)
+        ( freeze_top-wf st a wf hl ad, F.0, F.5, F.1, F.6, F.2, F.3, F.4
+        , (λ X below top k lk.
+            let L2 : length (seg st i ++ (t ∷ [])) ≡ length (seg st i) + 1 = length-append (seg st i) (t ∷ []) in
+            let lk2 : k < length (seg st i) + 1 = omega (lk, ap length F.7, L2) in
+            subst (λ g. (tr g k).inp < X) (sym F.7)
+              (elim (tr-snoc (seg st i) t k lk2) [
+                inl p ↦ subst (λ x. x.inp < X) (sym p.1) (below k p.0)
+              | inr p ↦ subst (λ x. x.inp < X) (sym p.1) (top hl) ]))
+        , F.9, F.12, F.13, F.14
+        , (λ key j acc lj. freeze_top-fl st a q key j acc wf.0 lj wf.1 hl w4.0)
+        , e ))
+    (λ hl.
+      let a1 : a ≡ 1 = nh hl in
+      let e : prep st a ≡ st = rw a1 refl in
+      let e2 : freeze_top st a ≡ st = rw hl refl in
+      subst (λ s1. Wf s1 × (length s1.frames ≡ length st.frames) × ((frame s1 i).has_last ≡ false)
+          × ((j : ℕ) → j < i → frame s1 j ≡ frame st j) × ((j : ℕ) → j < i → seg s1 j ≡ seg st j)
+          × ((frame s1 i).start ≡ (frame st i).start) × ((frame s1 i).final ≡ (frame st i).final)
+          × ((frame s1 i).final_out ≡ (frame st i).final_out)
+          × ((X : ℕ) → ((k : ℕ) → k < length (seg st i) → (tr (seg st i) k).inp < X)
+              → ((frame st i).has_last ≡ true → (frame st i).last_inp < X)
+              → (k : ℕ) → k < length (seg s1 i) → (tr (seg s1 i) k).inp < X)
+          × (s1.bytes ≡ st.bytes) × (s1.has_last ≡ st.has_last) × (s1.last ≡ st.last) × (s1.len ≡ st.len)
+          × ((key : List ℕ) (j acc : ℕ) → j < length st.frames → fl s1 q j acc key ≡ fl st a j acc key)
+          × (prep st a ≡ freeze_top st a)) (sym e)
+        ( wf, refl, hl, (λ j l. refl), (λ j l. refl), refl, refl, refl, (λ X below top. below), refl, refl, refl, refl
+        , (λ key j acc lj. fl-pend st q a key j acc lj hl)
+        , e ∙ sym e2 ))
+
+-- What writing the frames above frame `i` gives.
+abbrev pub CfOut : Builder → ℕ → ℕ → Builder → Type 0
+CfOut st i a r =
+  Wf r × Ext st r × (length r.frames ≡ i + 1)
+  × ((j : ℕ) → j < i → frame r j ≡ frame st j)
+  × ((j : ℕ) → j < i → seg r j ≡ seg st j)
+  × ((frame r i).start ≡ (frame st i).start) × ((frame r i).final ≡ (frame st i).final)
+  × ((frame r i).final_out ≡ (frame st i).final_out) × ((frame r i).has_last ≡ false)
+  × ((X : ℕ) → ((k : ℕ) → k < length (seg st i) → (tr (seg st i) k).inp < X)
+      → ((frame st i).has_last ≡ true → (frame st i).last_inp < X)
+      → (k : ℕ) → k < length (seg r i) → (tr (seg r i) k).inp < X)
+  × (r.has_last ≡ st.has_last) × (r.last ≡ st.last) × (r.len ≡ st.len)
+  × ((key : List ℕ) (j acc q : ℕ) → j < i + 1 → Bytes key → fl r q j acc key ≡ fl st a j acc key)
+
+pub cf-base : (st : Builder) (a : ℕ) → Wf st
+  → ((frame st (length st.frames - 1)).has_last ≡ true → Addr st.bytes a)
+  → ((frame st (length st.frames - 1)).has_last ≡ false → a ≡ 1)
+  → CfOut st (length st.frames - 1) a (freeze_top st a)
+cf-base st a wf yh nh =
+  let P = prep-ok st a a wf yh nh in
+  subst (λ s. CfOut st (length st.frames - 1) a s) P.14
+    ( P.0, ext-refl st (prep st a) P.9, omega (P.1, wf.0), P.3, P.4, P.5, P.6, P.7, P.2, P.8, P.10, P.11, P.12
+    , λ key j acc q lj bk. (prep-ok st a q wf yh nh).13 key j acc (omega (lj, wf.0)) )
+
+pub cf-ok : (fuel : ℕ) (st : Builder) (i a : ℕ) → Wf st → i < length st.frames → length st.frames ≤ i + 1 + fuel
+  → ((frame st (length st.frames - 1)).has_last ≡ true → Addr st.bytes a)
+  → ((frame st (length st.frames - 1)).has_last ≡ false → a ≡ 1)
+  → length (compile_from fuel st i a).bytes < 2 ^ 64
+  → CfOut st i a (compile_from fuel st i a)
+unfolding compile_from
+cf-ok zero st i a wf li lf yh nh small =
+  let ie : length st.frames - 1 ≡ i = omega (li, lf) in
+  subst (λ x. CfOut st x a (freeze_top st a)) ie (cf-base st a wf yh nh)
+cf-ok (suc fuel) st i a wf li lf yh nh small =
+  bool_cases (ltb (i + 1) (length st.frames))
+    (λ e.
+      let L : ℕ = length st.frames in
+      let lt : i + 1 < L = grind (e) in
+      let st1 : Builder = prep st a in
+      let P = prep-ok st a a wf yh nh in
+      let r0 : Builder = (pop1 st1).0 in
+      let r1 : ℕ = (pop1 st1).1 in
+      let ceq : compile_from (suc fuel) st i a ≡ compile_from fuel r0 i r1 = rw e refl in
+      let R : Builder = compile_from fuel r0 i r1 in
+      let small2 : length R.bytes < 2 ^ 64 = subst (λ s. length s.bytes < 2 ^ 64) ceq small in
+      let small1 : length st1.bytes < 2 ^ 64 =
+        omega (ext-length r0 R (cf-ext fuel r0 i r1), ext-length st1 r0 (pop1-ext st1), small2) in
+      let l2 : 2 ≤ length st1.frames = omega (P.1, lt) in
+      let top1 : (frame st1 (length st1.frames - 1)).has_last ≡ false =
+        subst (λ n. (frame st1 (n - 1)).has_last ≡ false) (sym P.1) P.2 in
+      let Q = pop1-ok st1 a P.0 l2 top1 small1 in
+      let tix : length r0.frames - 1 ≡ L - 2 = omega (Q.3, P.1, lt) in
+      let hl0 : (frame r0 (length r0.frames - 1)).has_last ≡ true =
+        ap (λ x. (frame r0 x).has_last) tix ∙ ap (λ fr. fr.has_last) (Q.4 (L - 2) (omega (Q.3, P.1, lt)))
+          ∙ ap (λ fr. fr.has_last) (P.3 (L - 2) (omega lt)) ∙ wf.5 (L - 2) (omega lt) in
+      let IH : CfOut r0 i r1 R =
+        cf-ok fuel r0 i r1 Q.0 (omega (Q.3, P.1, lt)) (omega (lf, Q.3, P.1)) (λ h. Q.2)
+          (λ hf. absurd (cc (sym hl0 ∙ hf))) small2 in
+      let FJ0 : (j : ℕ) → j < i + 1 → frame r0 j ≡ frame st j = λ j l.
+        Q.4 j (omega (l, lt, Q.3, P.1)) ∙ P.3 j (omega (l, lt)) in
+      let SJ0 : (j : ℕ) → j < i + 1 → seg r0 j ≡ seg st j = λ j l.
+        Q.9 j (omega (l, lt, Q.3, P.1)) ∙ P.4 j (omega (l, lt)) in
+      let fi : frame r0 i ≡ frame st i = FJ0 i (omega) in
+      let si : seg r0 i ≡ seg st i = SJ0 i (omega) in
+      subst (λ s. CfOut st i a s) (sym ceq)
+        ( IH.0, ext-trans st r0 R (ext-trans st st1 r0 (ext-refl st st1 P.9) Q.1) IH.1, IH.2
+        , (λ j l. IH.3 j l ∙ FJ0 j (omega l)), (λ j l. IH.4 j l ∙ SJ0 j (omega l))
+        , IH.5 ∙ ap (λ fr. fr.start) fi, IH.6 ∙ ap (λ fr. fr.final) fi, IH.7 ∙ ap (λ fr. fr.final_out) fi, IH.8
+        , (λ X below top. IH.9 X (subst (λ g. (k : ℕ) → k < length g → (tr g k).inp < X) (sym si) below)
+            (λ h. subst (λ fr. fr.last_inp < X) (sym fi) (top (sym (ap (λ fr. fr.has_last) fi) ∙ h))))
+        , IH.10 ∙ Q.5 ∙ P.10, IH.11 ∙ Q.6 ∙ P.11, IH.12 ∙ Q.7 ∙ P.12
+        , λ key j acc q lj bk. IH.13 key j acc q lj bk ∙ Q.8 key j acc (omega (lj, lt, Q.3, P.1)) bk
+            ∙ P.13 key j acc (omega (lj, lt)) ))
+    (λ e.
+      let ge : length st.frames ≤ i + 1 = grind (e) in
+      let ceq : compile_from (suc fuel) st i a ≡ freeze_top st a = rw e refl in
+      let ie : length st.frames - 1 ≡ i = omega (li, ge) in
+      subst (λ s. CfOut st i a s) (sym ceq) (subst (λ x. CfOut st x a (freeze_top st a)) ie (cf-base st a wf yh nh)))

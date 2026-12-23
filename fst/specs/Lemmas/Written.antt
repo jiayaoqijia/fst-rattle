@@ -1,0 +1,255 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A node that the builder writes reads back as the node it was given.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Trans, common_idx, delta, next_bytes, one_bytes, one_state, pack, pack_size
+from Rattle.fst.specs.Format use less, unpack
+from Rattle.fst.specs.Lemmas.Bytes use pack-length, pack_size-fits, unpack-pack
+from native.Nat use mod-eq_of_lt
+from std.List use append_assoc
+from Rattle.fst.specs.Format use Header, at, common_input, decode, find_input, input, output, target
+from Rattle.fst.specs.Lemmas.Look use Node, edge, find, tedge
+from Rattle.fst.specs.Building use tr
+from native.Bool use eqb, leb, ltb
+from native.List use elements, get_or, get_or-append, get_or-append_right, length, length-append, lengths
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A node that reads as given: by its header, transition by transition, and by input
+
+abbrev pub Full : List ℕ → ℕ → Bool → ℕ → List Trans → Type 0
+Full bs a fin fo ts =
+  (h : Header) × (decode bs a ≡ some h) × (h.final ≡ fin) × (h.final_out ≡ fo) × (h.ntrans ≡ length ts)
+    × ((k : ℕ) → k < length ts →
+        (input bs h k ≡ (tr ts k).inp) × (output bs h k ≡ (tr ts k).out) × (target bs h k ≡ some (tr ts k).addr))
+    × ((b : ℕ) → b < 256 → edge bs h b ≡ tedge ts b)
+
+pub full-node : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → Full bs a fin fo ts → Node bs a fin fo ts
+full-node bs a fin fo ts f = (f.0, f.1, f.2, f.3, f.6)
+
+pub one_reads : (bs : List ℕ) (h : Header) (t : Trans)
+  → (input bs h 0 ≡ t.inp) × (output bs h 0 ≡ t.out) × (target bs h 0 ≡ some t.addr)
+  → (k : ℕ) → k < length (t ∷ []) →
+    (input bs h k ≡ (tr (t ∷ []) k).inp) × (output bs h k ≡ (tr (t ∷ []) k).out) × (target bs h k ≡ some (tr (t ∷ []) k).addr)
+one_reads bs h t r zero lt = r
+one_reads bs h t r (suc k) lt = absurd (omega lt)
+
+-- ---- The common inputs
+
+unfoldable pub table_ok : ℕ → Bool
+table_ok zero = true
+table_ok (suc b) =
+  table_ok b && (eqb (common_idx b) 0 || (ltb (common_idx b) 64 && eqb (common_input (common_idx b)) b))
+
+pub table_ok-256 : table_ok 256 ≡ true
+unfolding table_ok
+table_ok-256 = refl
+
+pub table_ok-below : (n b : ℕ) → table_ok n ≡ true → b < n
+  → (eqb (common_idx b) 0 || (ltb (common_idx b) 64 && eqb (common_input (common_idx b)) b)) ≡ true
+unfolding table_ok
+table_ok-below zero b e lt = absurd (omega lt)
+table_ok-below (suc n) b e lt =
+  let cases : (b < n) ⊎ (b ≡ n) = omega lt in
+  elim cases [
+    inl l ↦ table_ok-below n b (grind_qf (e)) l
+  | inr q ↦ subst (λ x. (eqb (common_idx x) 0 || (ltb (common_idx x) 64 && eqb (common_input (common_idx x)) x)) ≡ true)
+      (sym q) (grind_qf (e)) ]
+
+-- The input that a state byte names is the one it stands for.
+pub common_back : (b : ℕ) → b < 256 → (common_idx b ≡ 0) ⊎ ((1 ≤ common_idx b) × (common_idx b < 64) × (common_input (common_idx b) ≡ b))
+common_back b lt =
+  let ok = table_ok-below 256 b table_ok-256 lt in
+  go (common_idx b) refl ok
+  where
+    go : (c : ℕ) → common_idx b ≡ c → (eqb (common_idx b) 0 || (ltb (common_idx b) 64 && eqb (common_input (common_idx b)) b)) ≡ true
+      → (common_idx b ≡ 0) ⊎ ((1 ≤ common_idx b) × (common_idx b < 64) × (common_input (common_idx b) ≡ b))
+    go zero e ok = inl e
+    go (suc c) e ok = inr (omega e, grind (e, ok), grind (e, ok))
+
+-- ---- Kind 0: one transition to the node just before
+
+abbrev pub next_header : ℕ → ℕ → ℕ → Header
+next_header a c skip = record {
+  kind = 0; addr = a; common = c; final = false; ntrans = 1; skip = skip; tsize = 0; osize = 0; end = a - skip;
+  final_out = 0 }
+
+pub next-plain : (bs : List ℕ) (t : Trans) → 16 ≤ length bs → t.out ≡ 0 → t.addr + 1 ≡ length bs
+  → Full (bs ++ (t.inp ∷ 192 ∷ [])) (length bs + 1) false 0 (t ∷ [])
+unfolding decode find_input input output target
+next-plain bs t big o0 ad =
+  let nb : List ℕ = t.inp ∷ 192 ∷ [] in
+  let L : length (bs ++ nb) ≡ length bs + 2 = length-append bs nb in
+  let A1 : at (bs ++ nb) (length bs + 1) ≡ 192 = get_or-append_right bs nb 0 (length bs + 1) (omega) ∙ grind (elements) in
+  let A0 : at (bs ++ nb) (length bs) ≡ t.inp = get_or-append_right bs nb 0 (length bs) (omega) ∙ grind (elements) in
+  let h : Header = next_header (length bs + 1) 0 1 in
+  let D : decode (bs ++ nb) (length bs + 1) ≡ some h = grind_qf (L, A1) in
+  (h, D, refl, refl, refl, one_reads (bs ++ nb) h t (grind_qf (A0), grind_qf (o0), grind_qf (ad)), λ b lb. grind_qf (A0, o0, ad))
+
+pub next-common : (bs : List ℕ) (t : Trans) (c : ℕ) → 16 ≤ length bs → t.out ≡ 0 → t.addr + 1 ≡ length bs
+  → 1 ≤ c → c < 64 → common_input c ≡ t.inp
+  → Full (bs ++ ((192 + c) ∷ [])) (length bs) false 0 (t ∷ [])
+unfolding decode find_input input output target
+next-common bs t c big o0 ad c1 c64 ci =
+  let nb : List ℕ = (192 + c) ∷ [] in
+  let L : length (bs ++ nb) ≡ length bs + 1 = length-append bs nb in
+  let A : at (bs ++ nb) (length bs) ≡ 192 + c = get_or-append_right bs nb 0 (length bs) (omega) ∙ grind (elements) in
+  let q : (192 + c) / 64 ≡ 3 = omega (c64) in
+  let r : (192 + c) % 64 ≡ c = omega (c64) in
+  let h : Header = next_header (length bs) c 0 in
+  let D : decode (bs ++ nb) (length bs) ≡ some h = grind_qf (L, A, q, r, c1) in
+  (h, D, refl, refl, refl, one_reads (bs ++ nb) h t (grind_qf (ci, c1), grind_qf (o0), grind_qf (ad)),
+   λ b lb. grind_qf (ci, o0, ad, c1))
+
+-- The node of kind 0 that the builder writes.
+pub next-rt : (bs : List ℕ) (t : Trans) → 16 ≤ length bs → t.inp < 256 → t.out ≡ 0 → t.addr + 1 ≡ length bs
+  → Full (bs ++ next_bytes t.inp) (length (bs ++ next_bytes t.inp) - 1) false 0 (t ∷ [])
+next-rt bs t big lt o0 ad =
+  elim (common_back t.inp lt) [
+    inl z ↦
+      let e : next_bytes t.inp ≡ (t.inp ∷ 192 ∷ []) = grind_qf (z) in
+      let L : length (bs ++ (t.inp ∷ 192 ∷ [])) - 1 ≡ length bs + 1 = omega (length-append bs (t.inp ∷ 192 ∷ [])) in
+      subst (λ nb. Full (bs ++ nb) (length (bs ++ nb) - 1) false 0 (t ∷ [])) (sym e)
+        (subst (λ x. Full (bs ++ (t.inp ∷ 192 ∷ [])) x false 0 (t ∷ [])) (sym L) (next-plain bs t big o0 ad))
+  | inr cm ↦
+      let c : ℕ = common_idx t.inp in
+      let e : next_bytes t.inp ≡ ((192 + c) ∷ []) = grind_qf (cm.0) in
+      let L : length (bs ++ ((192 + c) ∷ [])) - 1 ≡ length bs = omega (length-append bs ((192 + c) ∷ [])) in
+      subst (λ nb. Full (bs ++ nb) (length (bs ++ nb) - 1) false 0 (t ∷ [])) (sym e)
+        (subst (λ x. Full (bs ++ ((192 + c) ∷ [])) x false 0 (t ∷ [])) (sym L)
+          (next-common bs t c big o0 ad cm.0 cm.1 cm.2)) ]
+
+-- ---- Kind 1: one transition
+
+abbrev pub one_header : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Header
+one_header a c skip ts os e = record {
+  kind = 1; addr = a; common = c; final = false; ntrans = 1; skip = skip; tsize = ts; osize = os; end = e;
+  final_out = 0 }
+
+abbrev pub out_size : ℕ → ℕ
+out_size v = cond (eqb v 0) 0 (pack_size v)
+
+pub out_size-fits : (v : ℕ) → v < 2 ^ 64 → (out_size v ≤ 8) × (v % 2 ^ (8 * out_size v) ≡ v) × (eqb v 0 ≡ eqb (out_size v) 0)
+out_size-fits v small =
+  let f = pack_size-fits v small in
+  go (eqb v 0) refl f
+  where
+    go : (c : Bool) → eqb v 0 ≡ c → (1 ≤ pack_size v) × (pack_size v ≤ 8) × (v < 2 ^ (8 * pack_size v))
+      → (out_size v ≤ 8) × (v % 2 ^ (8 * out_size v) ≡ v) × (eqb v 0 ≡ eqb (out_size v) 0)
+    go true e f = let z : v ≡ 0 = grind (e) in (grind_qf (e), grind (z, e), grind_qf (e))
+    go false e f =
+      let os : out_size v ≡ pack_size v = grind_qf (e) in
+      (omega (os, f.1), rw os (mod-eq_of_lt f.2), grind (e, os, f.0))
+
+-- Where a transition leads, from the difference that a node stores.
+pub less-delta : (start a : ℕ) → (a ≡ 0) ⊎ (a < start) → less start (delta start a) ≡ some a
+less-delta start a w = elim w [ inl z ↦ grind_qf (z) | inr l ↦ grind_qf (l) ]
+
+pub at-shift : (xs ys : List ℕ) (i : ℕ) → at (xs ++ ys) (length xs + i) ≡ at ys i
+at-shift xs ys i =
+  let e : length xs + i - length xs ≡ i = omega in
+  get_or-append_right xs ys 0 (length xs + i) (omega) ∙ ap (λ k. get_or ys k 0) e
+
+pub one-state : (bs : List ℕ) (t : Trans) (T : List ℕ) (c skip : ℕ) → 16 ≤ length bs → length bs < 2 ^ 64
+  → t.out < 2 ^ 64 → (t.addr ≡ 0) ⊎ (t.addr < length bs) → skip ≤ 1 → c < 64 → length T ≡ skip + 1
+  → at T skip ≡ 128 + c → (skip ≡ 1 → (at T 0 ≡ t.inp) × (c ≡ 0)) → (skip ≡ 0 → (1 ≤ c) × (common_input c ≡ t.inp))
+  → let os : ℕ = out_size t.out in
+    let d : ℕ = delta (length bs) t.addr in
+    let ts : ℕ = pack_size d in
+    Full (bs ++ (pack t.out os ++ pack d ts ++ ((ts * 16 + os) ∷ []) ++ T))
+      (length bs + os + ts + 1 + skip) false 0 (t ∷ [])
+unfolding decode find_input input output target
+one-state bs t T c skip big small osmall ad sk c64 lT aT plain cmn =
+  let start : ℕ = length bs in
+  let os : ℕ = out_size t.out in
+  let d : ℕ = delta start t.addr in
+  let ts : ℕ = pack_size d in
+  let P : List ℕ = pack t.out os in
+  let Q : List ℕ = pack d ts in
+  let S : List ℕ = (ts * 16 + os) ∷ [] in
+  let W : List ℕ = bs ++ (P ++ Q ++ S ++ T) in
+  let a : ℕ = start + os + ts + 1 + skip in
+  let lP : length P ≡ os = pack-length t.out os in
+  let lQ : length Q ≡ ts = pack-length d ts in
+  let fo = out_size-fits t.out osmall in
+  let dsmall : d < 2 ^ 64 = grind_qf (small) in
+  let fd = pack_size-fits d dsmall in
+  let e1 : W ≡ bs ++ (P ++ (Q ++ (S ++ T))) = ap (λ x. bs ++ x) (append_assoc (P ++ Q) S T ∙ append_assoc P Q (S ++ T)) in
+  let e2 : W ≡ (bs ++ P) ++ (Q ++ (S ++ T)) = e1 ∙ sym (append_assoc bs P (Q ++ (S ++ T))) in
+  let e3 : W ≡ ((bs ++ P) ++ Q) ++ (S ++ T) = e2 ∙ sym (append_assoc (bs ++ P) Q (S ++ T)) in
+  let lbP : length (bs ++ P) ≡ start + os = length-append bs P ∙ ap (λ x. start + x) lP in
+  let lbPQ : length ((bs ++ P) ++ Q) ≡ start + os + ts = length-append (bs ++ P) Q ∙ omega (lbP, lQ) in
+  let lW : length W ≡ start + os + ts + 1 + (skip + 1) =
+    subst (λ w. length w ≡ start + os + ts + 1 + (skip + 1)) (sym e3)
+      (length-append ((bs ++ P) ++ Q) (S ++ T) ∙ omega (lbPQ, length-append S T, lT)) in
+  let F1 : unpack W start os ≡ t.out =
+    subst (λ w. unpack w start os ≡ t.out) (sym e1) (unpack-pack bs (Q ++ (S ++ T)) t.out os ∙ fo.1) in
+  let F2 : unpack W (start + os) ts ≡ d =
+    subst (λ w. unpack w (start + os) ts ≡ d) (sym e2)
+      (subst (λ k. unpack ((bs ++ P) ++ (Q ++ (S ++ T))) k ts ≡ d) lbP
+        (unpack-pack (bs ++ P) (S ++ T) d ts ∙ mod-eq_of_lt fd.2)) in
+  let G : (i : ℕ) → at W (start + os + ts + i) ≡ at (S ++ T) i = λ i.
+    subst (λ w. at w (start + os + ts + i) ≡ at (S ++ T) i) (sym e3)
+      (subst (λ k. at (((bs ++ P) ++ Q) ++ (S ++ T)) (k + i) ≡ at (S ++ T) i) lbPQ (at-shift ((bs ++ P) ++ Q) (S ++ T) i)) in
+  let z0 : start + os + ts ≡ start + os + ts + 0 = omega in
+  let F3 : at W (start + os + ts) ≡ ts * 16 + os = ap (at W) z0 ∙ G 0 in
+  let z4 : a ≡ start + os + ts + (1 + skip) = omega in
+  let F4 : at W a ≡ 128 + c = ap (at W) z4 ∙ G (1 + skip) ∙ at-shift S T skip ∙ aT in
+  let q1 : (128 + c) / 64 ≡ 2 = omega (c64) in
+  let r1 : (128 + c) % 64 ≡ c = omega (c64) in
+  let q2 : (ts * 16 + os) / 16 ≡ ts = omega (fo.0) in
+  let r2 : (ts * 16 + os) % 16 ≡ os = omega (fo.0) in
+  let z6 : a - skip - 1 ≡ start + os + ts = omega in
+  let sz : at W (a - skip - 1) ≡ ts * 16 + os = ap (at W) z6 ∙ F3 in
+  let h : Header = one_header a c skip ts os start in
+  let D : decode W a ≡ some h = grind_qf (lW, F4, q1, r1, sz, q2, r2, fd.0, fd.1, fo.0, big, sk) in
+  let O : output W h 0 ≡ t.out = grind_qf (F1, fo.2) in
+  let Tg : target W h 0 ≡ some t.addr = grind_qf (F2, less-delta start t.addr ad) in
+  let skc : (skip ≡ 0) ⊎ (skip ≡ 1) = omega sk in
+  let I : input W h 0 ≡ t.inp =
+    elim skc [
+      inl s0 ↦ let cc0 = cmn s0 in grind_qf (s0, cc0.0, cc0.1)
+    | inr s1 ↦
+        let p1 = plain s1 in
+        let z5 : a - 1 ≡ start + os + ts + (1 + 0) = omega s1 in
+        let F5 : at W (a - 1) ≡ at T 0 = ap (at W) z5 ∙ G (1 + 0) ∙ at-shift S T 0 in
+        grind_qf (s1, p1.1, F5, p1.0) ] in
+  (h, D, refl, refl, refl, one_reads W h t (I, O, Tg), λ b lb. grind_qf (I, O, Tg))
+
+-- The node of kind 1 that the builder writes.
+pub one-rt : (bs : List ℕ) (t : Trans) → 16 ≤ length bs → length bs < 2 ^ 64 → t.inp < 256 → t.out < 2 ^ 64
+  → (t.addr ≡ 0) ⊎ (t.addr < length bs)
+  → Full (bs ++ one_bytes (length bs) t) (length (bs ++ one_bytes (length bs) t) - 1) false 0 (t ∷ [])
+one-rt bs t big small lt osmall ad =
+  let os : ℕ = out_size t.out in
+  let d : ℕ = delta (length bs) t.addr in
+  let ts : ℕ = pack_size d in
+  let pre : List ℕ = pack t.out os ++ pack d ts ++ ((ts * 16 + os) ∷ []) in
+  let lpre : length pre ≡ os + ts + 1 =
+    length-append (pack t.out os ++ pack d ts) ((ts * 16 + os) ∷ [])
+      ∙ omega (length-append (pack t.out os) (pack d ts), pack-length t.out os, pack-length d ts) in
+  let N : (T : List ℕ) → (skip : ℕ) → one_bytes (length bs) t ≡ pre ++ T → length T ≡ skip + 1
+    → Full (bs ++ (pre ++ T)) (length bs + os + ts + 1 + skip) false 0 (t ∷ [])
+    → Full (bs ++ one_bytes (length bs) t) (length (bs ++ one_bytes (length bs) t) - 1) false 0 (t ∷ []) =
+    λ T skip e lT n.
+      let L : length (bs ++ (pre ++ T)) - 1 ≡ length bs + os + ts + 1 + skip =
+        omega (length-append bs (pre ++ T), length-append pre T, lpre, lT) in
+      subst (λ ob. Full (bs ++ ob) (length (bs ++ ob) - 1) false 0 (t ∷ [])) (sym e)
+        (subst (λ x. Full (bs ++ (pre ++ T)) x false 0 (t ∷ [])) (sym L) n) in
+  elim (common_back t.inp lt) [
+    inl z ↦
+      let T : List ℕ = t.inp ∷ 128 ∷ [] in
+      let e : one_bytes (length bs) t ≡ pre ++ T = grind_qf (z) in
+      N T 1 e refl (one-state bs t T 0 1 big small osmall ad (omega) (omega) refl refl (λ _. (refl, refl))
+        (λ s0. absurd (omega s0)))
+  | inr cm ↦
+      let c : ℕ = common_idx t.inp in
+      let T : List ℕ = (128 + c) ∷ [] in
+      let e : one_bytes (length bs) t ≡ pre ++ T = grind_qf (cm.0) in
+      N T 0 e refl (one-state bs t T c 0 big small osmall ad (omega) cm.1 refl refl (λ s1. absurd (omega s1))
+        (λ _. (cm.0, cm.2))) ]

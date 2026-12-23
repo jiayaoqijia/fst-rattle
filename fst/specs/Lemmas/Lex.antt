@@ -1,0 +1,91 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The order of keys, one byte at a time: `before` is the order of lists by their first difference, a prefix first.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use before, before_at
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub lt : List ℕ → List ℕ → Bool
+lt [] [] = false
+lt [] (c ∷ t) = true
+lt (b ∷ s) [] = false
+lt (b ∷ s) (c ∷ t) = cond (eqb b c) (lt s t) (ltb b c)
+
+pub ba-shift : (b c : ℕ) (s t : List ℕ) (k f : ℕ) → before_at (b ∷ s) (c ∷ t) (suc k) f ≡ before_at s t k f
+unfolding before_at
+ba-shift b c s t k zero = grind
+ba-shift b c s t k (suc f) =
+  let e1 : ltb (suc k) (length (b ∷ s)) ≡ ltb k (length s) = grind in
+  let e2 : ltb (suc k) (length (c ∷ t)) ≡ ltb k (length t) = grind in
+  let e3 : ltb (length (b ∷ s)) (length (c ∷ t)) ≡ ltb (length s) (length t) = grind in
+  rw (e1, e2, e3, ba-shift b c s t (suc k) f) refl
+
+pub before-lt : (xs ys : List ℕ) → before xs ys ≡ lt xs ys
+unfolding before_at
+before-lt [] [] = refl
+before-lt [] (c ∷ t) = grind
+before-lt (b ∷ s) [] = grind
+before-lt (b ∷ s) (c ∷ t) =
+  let e0 : (ltb 0 (length (b ∷ s)) && ltb 0 (length (c ∷ t))) ≡ true = grind in
+  rw (e0, ba-shift b c s t 0 (length s), before-lt s t) refl
+
+pub lt-irrefl : (xs : List ℕ) → lt xs xs ≡ false
+lt-irrefl [] = refl
+lt-irrefl (b ∷ s) = let e : eqb b b ≡ true = grind in rw (e, lt-irrefl s) refl
+
+pub lt-trans : (xs ys zs : List ℕ) → lt xs ys ≡ true → lt ys zs ≡ true → lt xs zs ≡ true
+lt-trans [] [] zs p q = absurd (cc p)
+lt-trans [] (c ∷ t) [] p q = absurd (cc q)
+lt-trans [] (c ∷ t) (d ∷ u) p q = refl
+lt-trans (b ∷ s) [] zs p q = absurd (cc p)
+lt-trans (b ∷ s) (c ∷ t) [] p q = absurd (cc q)
+lt-trans (b ∷ s) (c ∷ t) (d ∷ u) p q =
+  let P : lt (b ∷ s) (c ∷ t) ≡ cond (eqb b c) (lt s t) (ltb b c) = refl in
+  let Q : lt (c ∷ t) (d ∷ u) ≡ cond (eqb c d) (lt t u) (ltb c d) = refl in
+  bool_cases (eqb b c)
+    (λ e1. bool_cases (eqb c d)
+      (λ e2. let e3 : eqb b d ≡ true = grind (e1, e2) in
+        let P1 : lt (b ∷ s) (c ∷ t) ≡ lt s t = rw e1 refl in
+        let Q1 : lt (c ∷ t) (d ∷ u) ≡ lt t u = rw e2 refl in
+        rw e3 (lt-trans s t u (sym P1 ∙ p) (sym Q1 ∙ q)))
+      (λ e2. let Q1 : lt (c ∷ t) (d ∷ u) ≡ ltb c d = rw e2 refl in let l2 : ltb c d ≡ true = sym Q1 ∙ q in
+        let e3 : eqb b d ≡ false = grind (e1, e2) in let l3 : ltb b d ≡ true = grind (e1, l2) in rw (e3, l3) refl))
+    (λ e1. let P1 : lt (b ∷ s) (c ∷ t) ≡ ltb b c = rw e1 refl in let l1 : ltb b c ≡ true = sym P1 ∙ p in
+      bool_cases (eqb c d)
+        (λ e2. let e3 : eqb b d ≡ false = grind (e1, e2) in let l3 : ltb b d ≡ true = grind (e2, l1) in rw (e3, l3) refl)
+        (λ e2. let Q1 : lt (c ∷ t) (d ∷ u) ≡ ltb c d = rw e2 refl in let l2 : ltb c d ≡ true = sym Q1 ∙ q in
+          let l3 : ltb b d ≡ true = grind (l1, l2) in let e3 : eqb b d ≡ false = grind (l3) in rw (e3, l3) refl))
+
+-- Two keys: one before the other, or the same.
+pub lt-total : (xs ys : List ℕ) → (lt xs ys ≡ true) ⊎ ((lt ys xs ≡ true) ⊎ (xs ≡ ys))
+lt-total [] [] = inr (inr refl)
+lt-total [] (c ∷ t) = inl refl
+lt-total (b ∷ s) [] = inr (inl refl)
+lt-total (b ∷ s) (c ∷ t) =
+  bool_cases (eqb b c)
+    (λ e1. let e2 : eqb c b ≡ true = grind (e1) in let bc : b ≡ c = grind (e1) in
+      elim (lt-total s t) [
+        inl p ↦ inl (rw e1 p)
+      | inr q ↦ elim q [ inl p ↦ inr (inl (rw e2 p)) | inr st ↦ inr (inr (rw (bc, st) refl)) ] ])
+    (λ e1. let e2 : eqb c b ≡ false = grind (e1) in
+      bool_cases (ltb b c)
+        (λ l. inl (rw (e1, l) refl))
+        (λ l. let l2 : ltb c b ≡ true = grind (e1, l) in inr (inl (rw (e2, l2) refl))))
+
+pub lt-asym : (xs ys : List ℕ) → lt xs ys ≡ true → lt ys xs ≡ false
+lt-asym xs ys p = bool_cases (lt ys xs) (λ q. absurd (cc (sym (lt-irrefl xs) ∙ lt-trans xs ys xs p q))) (λ q. q)
+
+-- A key with a byte in front.
+pub lt-cons-same : (b : ℕ) (s t : List ℕ) → lt (b ∷ s) (b ∷ t) ≡ lt s t
+lt-cons-same b s t = let e : eqb b b ≡ true = grind in rw e refl
+
+pub lt-cons-less : (b c : ℕ) (s t : List ℕ) → b < c → lt (b ∷ s) (c ∷ t) ≡ true
+lt-cons-less b c s t l = let e : eqb b c ≡ false = grind (l) in let l2 : ltb b c ≡ true = grind (l) in rw (e, l2) refl

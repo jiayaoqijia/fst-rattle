@@ -1,0 +1,144 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A stream gives every pair. Each step of `next` gives the smallest key after the cursor that is below the upper
+-- bound, with its value, and moves the cursor past it; it ends only when no key is left after the cursor below the
+-- bound. For a finished map, the values are those of the pairs that went in.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, before, finish, new_builder, same_bytes, same_upto
+from Rattle.fst.specs.Lemmas.Deep use Top
+from Rattle.fst.specs.Lemmas.Finish use finish-grows, root_of
+from Rattle.fst.specs.Lemmas.Joined use map-get, opened-root
+from Rattle.fst.specs.Lemmas.Kept use fill-deep, new-deep
+from Rattle.fst.specs.Lemmas.Keys use lookup
+from Rattle.fst.specs.Lemmas.Lex use before-lt, lt, lt-total, lt-trans
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Lemmas.Map use Inv, Pairs, fill, fill-ok, new-inv
+from Rattle.fst.specs.Lemmas.Root use finish-top
+from Rattle.fst.specs.Lemmas.Seek use Above, Key, seek-ok
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Reading use Fst, get, opened
+from Rattle.fst.specs.Streams use Cursor, after_lo, below_hi, next, seek
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, leb, ltb
+from native.List use ext_get_or, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_upto-each : (xs ys : List ℕ) (n : ℕ) → same_upto xs ys n ≡ true → (j : ℕ) → j < n → get_or xs j 0 ≡ get_or ys j 0
+unfolding same_upto
+same_upto-each xs ys zero e j l = absurd (omega l)
+same_upto-each xs ys (suc n) e j l =
+  let a : same_upto xs ys n ≡ true = grind (e) in
+  let b : eqb (get_or xs n 0) (get_or ys n 0) ≡ true = grind (e) in
+  let c : (j < n) ⊎ (j ≡ n) = omega l in
+  elim c [ inl p ↦ same_upto-each xs ys n a j p | inr p ↦ rw p (grind (b)) ]
+
+pub same-eq : (xs ys : List ℕ) → same_bytes xs ys ≡ true → xs ≡ ys
+same-eq xs ys e =
+  let l : eqb (length xs) (length ys) ≡ true = grind (e) in
+  let s : same_upto xs ys (length xs) ≡ true = grind (e) in
+  ext_get_or 0 xs ys (grind (l)) (λ i p. same_upto-each xs ys (length xs) s i p)
+
+pub after-above : (c : Cursor) (k : List ℕ) → after_lo c k ≡ Above c.lo c.lo_incl k
+after-above c k = rw (before-lt k c.lo, before-lt c.lo k) refl
+
+-- A key before one that is below the upper bound is below it too.
+pub below-mono : (c : Cursor) (r k : List ℕ) → lt r k ≡ true → below_hi c k ≡ true → below_hi c r ≡ true
+below-mono c r k l b =
+  bool_cases c.has_hi
+    (λ hh. bool_cases (before k c.hi)
+      (λ q.
+        let t : before r c.hi ≡ true = before-lt r c.hi ∙ lt-trans r k c.hi l (sym (before-lt k c.hi) ∙ q) in
+        grind (t))
+      (λ q.
+        let s : same_bytes k c.hi ≡ true = grind (b, q, hh) in
+        let ek : k ≡ c.hi = same-eq k c.hi s in
+        let t : before r c.hi ≡ true = before-lt r c.hi ∙ subst (λ x. lt r x ≡ true) ek l in
+        grind (t)))
+    (λ hh. grind (hh))
+
+abbrev pub Pair2 : Type 0
+Pair2 = List ℕ × ℕ
+
+pub pair-cases : (o : Option Pair2) → (o ≡ none) ⊎ ((r : Pair2) × (o ≡ some r))
+pair-cases none = inl refl
+pair-cases (some r) = inr (r, refl)
+
+-- What a step of a stream gives, for a map that answers each key `k` with `ans k`.
+abbrev pub NextOut : Fst → (List ℕ → Option ℕ) → Cursor → Type 0
+NextOut m ans c =
+  ((r : Pair2) → (next m c).0 ≡ some r
+     → Bytes r.0 × (ans r.0 ≡ some r.1) × (after_lo c r.0 ≡ true) × (below_hi c r.0 ≡ true)
+       × ((k : List ℕ) (w : ℕ) → Bytes k → ans k ≡ some w → after_lo c k ≡ true → lt k r.0 ≡ true → ⊥)
+       × ((next m c).1 ≡ record c { lo = r.0; lo_incl = false }))
+  × (c.done ≡ false → (next m c).0 ≡ none
+     → (k : List ℕ) (w : ℕ) → Bytes k → ans k ≡ some w → after_lo c k ≡ true → below_hi c k ≡ true → ⊥)
+
+pub next-ok : (m : Fst) (ans : List ℕ → Option ℕ) → ((k : List ℕ) → Bytes k → get m.bytes m.root k ≡ ans k)
+  → Top m.bytes m.root → (c : Cursor) → Bytes c.lo → NextOut m ans c
+next-ok m ans ga T c bl =
+  let S = seek-ok m.bytes m.root c.lo c.lo_incl T bl in
+  let K-of : (k : List ℕ) (w : ℕ) → Bytes k → ans k ≡ some w → Key m.bytes m.root k w = λ k w bk e. (bk, ga k bk ∙ e) in
+  bool_cases c.done
+    (λ d.
+      let en : (next m c).0 ≡ none = rw d refl in
+      ((λ r e. absurd (cc (sym en ∙ e))), λ d2. absurd (cc (sym d ∙ d2))))
+    (λ d.
+      let G : Option Pair2 → Option Pair2 × Cursor = λ o.
+        elim o [
+          none ↦ (none, record c { done = true })
+        | some r ↦
+            cond (below_hi c r.0 && after_lo c r.0) (some r, record c { lo = r.0; lo_incl = false })
+              (none, record c { done = true }) ] in
+      let en : next m c ≡ G (seek m.bytes m.root c.lo c.lo_incl) = rw d refl in
+      elim (pair-cases (seek m.bytes m.root c.lo c.lo_incl)) [
+        inl sn ↦
+          let e0 : (next m c).0 ≡ none = ap (λ x. x.0) (en ∙ ap G sn) in
+          ( (λ r e. absurd (cc (sym e0 ∙ e)))
+          , λ d2 e2 k w bk ak A B. S.1 sn k w (K-of k w bk ak) (sym (after-above c k) ∙ A) )
+      | inr p ↦
+          let r0 : Pair2 = p.0 in
+          let q = S.0 r0 p.1 in
+          let al : after_lo c r0.0 ≡ true = after-above c r0.0 ∙ q.1 in
+          let mn : (k : List ℕ) (w : ℕ) → Bytes k → ans k ≡ some w → after_lo c k ≡ true → lt k r0.0 ≡ false =
+            λ k w bk ak A. q.2 k w (K-of k w bk ak) (sym (after-above c k) ∙ A) in
+          bool_cases (below_hi c r0.0)
+            (λ bh.
+              let e1 : next m c ≡ (some r0, record c { lo = r0.0; lo_incl = false }) = en ∙ ap G p.1 ∙ rw (bh, al) refl in
+              ( (λ r e.
+                  let rr : r0 ≡ r = cc (sym (ap (λ x. x.0) e1) ∙ e) in
+                  subst (λ x. Bytes x.0 × (ans x.0 ≡ some x.1) × (after_lo c x.0 ≡ true) × (below_hi c x.0 ≡ true)
+                      × ((k : List ℕ) (w : ℕ) → Bytes k → ans k ≡ some w → after_lo c k ≡ true → lt k x.0 ≡ true → ⊥)
+                      × ((next m c).1 ≡ record c { lo = x.0; lo_incl = false })) rr
+                    ( q.0.0, sym (ga r0.0 q.0.0) ∙ q.0.1, al, bh
+                    , (λ k w bk ak A l. cc (sym (mn k w bk ak A) ∙ l))
+                    , ap (λ x. x.1) e1 ))
+              , λ d2 e2. absurd (cc (sym (ap (λ x. x.0) e1) ∙ e2)) ))
+            (λ bh.
+              let e1 : next m c ≡ (none, record c { done = true }) = en ∙ ap G p.1 ∙ rw bh refl in
+              ( (λ r e. absurd (cc (sym (ap (λ x. x.0) e1) ∙ e)))
+              , λ d2 e2 k w bk ak A B.
+                  let nl : lt k r0.0 ≡ false = mn k w bk ak A in
+                  elim (lt-total k r0.0) [
+                    inl l ↦ cc (sym nl ∙ l)
+                  | inr s ↦ elim s [
+                      inl l2 ↦ cc (sym bh ∙ below-mono c r0.0 k l2 B)
+                    | inr ek ↦ cc (sym bh ∙ subst (λ x. below_hi c x ≡ true) ek B) ] ] )) ])
+
+-- The map that a builder's bytes open as streams the pairs that went in, in order of their keys.
+pub map-next : (ps : List (List ℕ × ℕ)) (b : Builder) → fill new_builder ps ≡ Ok b → Pairs ps
+  → length (finish b) < 2 ^ 64 → (m : Fst) → opened (finish b) ≡ Ok m → (c : Cursor) → Bytes c.lo
+  → NextOut m (lookup ps) c
+map-next ps b e P small m o c bl =
+  let r = opened-root (finish b) m o in
+  let small2 : length b.bytes < 2 ^ 64 = omega (finish-grows b, small) in
+  let I : Inv b ([] ++ ps) = fill-ok new_builder b [] ps new-inv e P small2 in
+  let DT = fill-deep new_builder b [] ps new-inv new-deep.0 new-deep.1 e P small2 in
+  let T0 : Top (finish b) (root_of (finish b)) = finish-top b ps I DT.0 DT.1 small in
+  let T : Top m.bytes m.root = rw (r.0, r.1) T0 in
+  next-ok m (lookup ps) (map-get ps b e P small m o) T c bl

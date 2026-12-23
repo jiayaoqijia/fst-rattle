@@ -1,0 +1,87 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A key after a bound leaves it at some byte: it has the bound's first `j` bytes, then a larger byte, or then any
+-- byte if the bound ends there. Of two such keys, the one that leaves the bound later comes first.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Lemmas.Lex use lt, lt-cons-less, lt-cons-same
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-eq-get_or-cons, get_or, length, take, take-add
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bytes-app : (xs ys : List ℕ) → Bytes xs → Bytes ys → Bytes (xs ++ ys)
+bytes-app [] ys bx by = by
+bytes-app (x ∷ xs) ys bx by = (bx.0, bytes-app xs ys bx.1 by)
+
+pub bytes-take : (j : ℕ) (xs : List ℕ) → Bytes xs → Bytes (take j xs)
+bytes-take zero xs bx = tt
+bytes-take (suc j) [] bx = tt
+bytes-take (suc j) (x ∷ xs) bx = (bx.0, bytes-take j xs bx.1)
+
+pub lt-app : (p x y : List ℕ) → lt (p ++ x) (p ++ y) ≡ lt x y
+lt-app [] x y = refl
+lt-app (b ∷ p) x y = lt-cons-same b (p ++ x) (p ++ y) ∙ lt-app p x y
+
+abbrev pub Div : List ℕ → List ℕ → ℕ → ℕ → List ℕ → Type 0
+Div lo k j c t =
+  (k ≡ take j lo ++ (c ∷ t)) × (j ≤ length lo) × (((j < length lo) × (get_or lo j 0 < c)) ⊎ (j ≡ length lo))
+
+pub lt-div : (lo k : List ℕ) → lt lo k ≡ true → (j : ℕ) × (c : ℕ) × (t : List ℕ) × Div lo k j c t
+lt-div [] [] e = absurd (cc e)
+lt-div [] (c ∷ t) e = (0, c, t, (refl, omega, inr refl))
+lt-div (b ∷ lo) [] e = absurd (cc e)
+lt-div (b ∷ lo) (c ∷ k) e =
+  bool_cases (eqb b c)
+    (λ q.
+      let bc : b ≡ c = grind (q) in
+      let e1 : lt (b ∷ lo) (c ∷ k) ≡ lt lo k = rw q refl in
+      let IH = lt-div lo k (sym e1 ∙ e) in
+      let D = IH.3 in
+      ( suc IH.0, IH.1, IH.2, (ap (λ x. x ∷ k) (sym bc) ∙ ap (λ y. b ∷ y) D.0, omega D.1
+      , elim D.2 [ inl p ↦ inl (omega p.0, p.1) | inr p ↦ inr (omega p) ]) ))
+    (λ q.
+      let e1 : lt (b ∷ lo) (c ∷ k) ≡ ltb b c = rw q refl in
+      let l : b < c = grind (sym e1 ∙ e) in
+      (0, c, k, (refl, omega, inl (omega, l))))
+
+pub div-lt : (lo k : List ℕ) (j c : ℕ) (t : List ℕ) → Div lo k j c t → lt lo k ≡ true
+div-lt [] k zero c t D = subst (λ x. lt [] x ≡ true) (sym D.0) refl
+div-lt (b ∷ lo) k zero c t D =
+  elim D.2 [
+    inl p ↦ subst (λ x. lt (b ∷ lo) x ≡ true) (sym D.0) (lt-cons-less b c lo t p.1)
+  | inr p ↦ absurd (omega p) ]
+div-lt [] k (suc j) c t D = absurd (omega D.1)
+div-lt (b ∷ lo) k (suc j) c t D =
+  let D2 : Div lo (take j lo ++ (c ∷ t)) j c t =
+    (refl, omega D.1, elim D.2 [ inl p ↦ inl (omega p.0, p.1) | inr p ↦ inr (omega p) ]) in
+  subst (λ x. lt (b ∷ lo) x ≡ true) (sym D.0)
+    (lt-cons-same b lo (take j lo ++ (c ∷ t)) ∙ div-lt lo (take j lo ++ (c ∷ t)) j c t D2)
+
+-- The key that leaves the bound later comes first.
+pub div-deeper : (lo k k2 : List ℕ) (j j2 c c2 : ℕ) (t t2 : List ℕ) → Div lo k j c t → Div lo k2 j2 c2 t2 → j2 < j
+  → lt k k2 ≡ true
+div-deeper lo k k2 j j2 c c2 t t2 D D2 lj =
+  let lo2 : get_or lo j2 0 < c2 = elim D2.2 [ inl p ↦ p.1 | inr p ↦ absurd (omega (p, lj, D.1)) ] in
+  let n : ℕ = j - j2 - 1 in
+  let M : List ℕ = take n (drop (suc j2) lo) in
+  let e0 : j ≡ j2 + suc n = omega lj in
+  let e1 : take j lo ≡ take j2 lo ++ (get_or lo j2 0 ∷ M) =
+    ap (λ x. take x lo) e0 ∙ take-add j2 (suc n) lo
+      ∙ ap (λ r. take j2 lo ++ take (suc n) r) (drop-eq-get_or-cons lo j2 0 (omega (lj, D.1))) in
+  let ek : k ≡ take j2 lo ++ (get_or lo j2 0 ∷ (M ++ (c ∷ t))) =
+    D.0 ∙ ap (λ x. x ++ (c ∷ t)) e1 ∙ append_assoc (take j2 lo) (get_or lo j2 0 ∷ M) (c ∷ t) in
+  subst (λ x. lt x k2 ≡ true) (sym ek)
+    (subst (λ y. lt (take j2 lo ++ (get_or lo j2 0 ∷ (M ++ (c ∷ t)))) y ≡ true) (sym D2.0)
+      (lt-app (take j2 lo) (get_or lo j2 0 ∷ (M ++ (c ∷ t))) (c2 ∷ t2) ∙ lt-cons-less (get_or lo j2 0) c2 (M ++ (c ∷ t)) t2 lo2))
+
+-- Two keys that leave the bound at the same byte compare from there.
+pub div-same : (lo k k2 : List ℕ) (j c c2 : ℕ) (t t2 : List ℕ) → Div lo k j c t → Div lo k2 j c2 t2
+  → lt k k2 ≡ lt (c ∷ t) (c2 ∷ t2)
+div-same lo k k2 j c c2 t t2 D D2 =
+  ap (λ x. lt x k2) D.0 ∙ ap (λ y. lt (take j lo ++ (c ∷ t)) y) D2.0 ∙ lt-app (take j lo) (c ∷ t) (c2 ∷ t2)

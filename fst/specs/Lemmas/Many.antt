@@ -1,0 +1,417 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A node of many transitions that the builder writes reads back as the node it was given.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Sizes, Trans, any_bytes, node_bytes, next_bytes, one_bytes, delta, downto, index, pack, pack_size, sizes, tr
+from Rattle.fst.specs.Format use Header, any_count, any_node, at, decode, find_input, index_size, input, less, output, scan, target, unpack
+from Rattle.fst.specs.Lemmas.Bytes use Win, pack-length, pack_size-fits, win-left, win-pack, win-right, win-unpack, win-whole
+from Rattle.fst.specs.Lemmas.Look use Node, edge, find, tedge
+from Rattle.fst.specs.Lemmas.Pieces use
+    Increasing, downto-at, downto-length, find-none, find-some, inc-full, inc-length, index-hit, index-length,
+    index-miss, sizes-bounds
+from Rattle.fst.specs.Lemmas.Written use Full, less-delta, next-rt, one-rt
+from native.Bits use two-pow-le-two-pow
+from native.Bool use eqb, leb, ltb
+from native.List use elements, get_or, get_or-append, length, length-append, lengths
+from native.Nat use add-mul, mod-eq_of_lt
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Scanning a window
+
+pub scan-miss : (bs : List ℕ) (p m b : ℕ) → ((j : ℕ) → j < m → at bs (p + j) ≢ b) → scan bs p m b ≡ none
+unfolding scan
+scan-miss bs p zero b nh = refl
+scan-miss bs p (suc m) b nh =
+  let c : eqb (at bs p) b ≡ false = go (eqb (at bs p) b) refl in
+  let r : scan bs (suc p) m b ≡ none = scan-miss bs (suc p) m b (λ j lt. let e : suc p + j ≡ p + suc j = omega in
+    λ q. nh (suc j) (omega lt) (ap (at bs) (sym e) ∙ q)) in
+  rw (c, r) refl
+  where
+    go : (c : Bool) → eqb (at bs p) b ≡ c → eqb (at bs p) b ≡ false
+    go true c = let e : p + 0 ≡ p = omega in absurd (nh 0 (omega) (ap (at bs) e ∙ grind (c)))
+    go false c = c
+
+pub scan-hit : (bs : List ℕ) (p m b j0 : ℕ) → j0 < m → at bs (p + j0) ≡ b → ((j : ℕ) → j < j0 → at bs (p + j) ≢ b)
+  → scan bs p m b ≡ some j0
+unfolding scan
+scan-hit bs p zero b j0 lt hit nh = absurd (omega lt)
+scan-hit bs p (suc m) b zero lt hit nh =
+  let e : p + 0 ≡ p = omega in
+  let c : eqb (at bs p) b ≡ true = grind (sym (ap (at bs) e) ∙ hit) in
+  rw c refl
+scan-hit bs p (suc m) b (suc j1) lt hit nh =
+  let e0 : p + 0 ≡ p = omega in
+  let c : eqb (at bs p) b ≡ false = go (eqb (at bs p) b) refl in
+  let e1 : suc p + j1 ≡ p + suc j1 = omega in
+  let r : scan bs (suc p) m b ≡ some j1 =
+    scan-hit bs (suc p) m b j1 (omega lt) (ap (at bs) e1 ∙ hit)
+      (λ j l. λ q. nh (suc j) (omega l) (ap (at bs) (sym (the-e j)) ∙ q)) in
+  rw (c, r) refl
+  where
+    the-e : (j : ℕ) → suc p + j ≡ p + suc j
+    the-e j = omega
+    go : (c : Bool) → eqb (at bs p) b ≡ c → eqb (at bs p) b ≡ false
+    go true c = let e : p + 0 ≡ p = omega in absurd (nh 0 (omega) (ap (at bs) e ∙ grind (c)))
+    go false c = c
+
+-- ---- Blocks in a window
+
+pub win-block : (bs : List ℕ) (p : ℕ) (f : ℕ → List ℕ) (w n k : ℕ) → ((i : ℕ) → length (f i) ≡ w) → k < n
+  → Win bs p (downto f 0 n) → Win bs (p + (n - suc k) * w) (f k)
+win-block bs p f w n k lw lt win =
+  let hi : List ℕ = downto f (suc k) (n - suc k) in
+  let e = downto-at f k n lt in
+  let win2 : Win bs p (hi ++ (f k ++ downto f 0 k)) = subst (Win bs p) e win in
+  let lh : length hi ≡ (n - suc k) * w = downto-length f w (suc k) (n - suc k) lw in
+  subst (λ q. Win bs (p + q) (f k)) lh (win-left bs (p + length hi) (f k) (downto f 0 k) (win-right bs p hi (f k ++ downto f 0 k) win2))
+
+pub win-input : (bs : List ℕ) (p : ℕ) (g : ℕ → ℕ) (n j : ℕ) → j < n → Win bs p (downto (λ k. g k ∷ []) 0 n)
+  → at bs (p + j) ≡ g (n - 1 - j)
+win-input bs p g n j lt win =
+  let k : ℕ = n - 1 - j in
+  let wb = win-block bs p (λ i. g i ∷ []) 1 n k (λ i. refl) (omega lt) win in
+  let e : p + (n - suc k) * 1 + 0 ≡ p + j = omega lt in
+  ap (at bs) (sym e) ∙ wb 0 (omega)
+
+-- ---- Kind 2
+
+pub bool_cases {ℓ} : {P : Type ℓ} (c : Bool) → (c ≡ true → P) → (c ≡ false → P) → P
+bool_cases true t f = t refl
+bool_cases false t f = f refl
+
+pub any_cases : {P : Type 0} (c : Bool) → c ≡ c → (c ≡ true → P) → (c ≡ false) ⊎ ((c ≡ true) × P)
+any_cases true e t = inr (refl, t refl)
+any_cases false e t = inl refl
+
+abbrev pub any_header : ℕ → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Header
+any_header a fin n skip ts os e fo = record {
+  kind = 2; addr = a; common = 0; final = fin; ntrans = n; skip = skip; tsize = ts; osize = os; end = e;
+  final_out = fo }
+
+pub decode-any : (bs : List ℕ) (a : ℕ) → 1 ≤ a → a < length bs → eqb (at bs a / 64) 3 ≡ false → eqb (at bs a / 64) 2 ≡ false
+  → decode bs a ≡ any_node bs a (at bs a)
+unfolding decode
+decode-any bs a pos lt e3 e2 = grind_qf (pos, lt, e3, e2)
+
+pub any_node-is : (bs : List ℕ) (a v : ℕ) (fin : Bool) (cnt n sk ts os e fo : ℕ)
+  → eqb (v / 64) 1 ≡ fin → v % 64 ≡ cnt → sk ≡ cond (eqb cnt 0) 1 0 → any_count bs a cnt ≡ n
+  → at bs (a - sk - 1) / 16 ≡ ts → at bs (a - sk - 1) % 16 ≡ os → ts ≤ 8 → os ≤ 8 → (n ≡ 0) ⊎ (1 ≤ ts)
+  → sk + 1 + index_size n + n + n * ts + n * os + cond fin os 0 + e ≡ a
+  → cond (fin && not (eqb os 0)) (unpack bs e os) 0 ≡ fo
+  → any_node bs a v ≡ some (any_header a fin n sk ts os e fo)
+any_node-is bs a v fin cnt n sk ts os e fo ef em esk en ets eos lts los nts need efo =
+  let N : ℕ = sk + 1 + index_size n + n + n * ts + n * os + cond fin os 0 in
+  let ae : a - N ≡ e = omega need in
+  let le1 : leb (sk + 1) a ≡ true = grind (need) in
+  let le2 : leb N a ≡ true = grind (need) in
+  let t1 : leb ts 8 ≡ true = grind (lts) in
+  let t2 : leb os 8 ≡ true = grind (los) in
+  let t3 : (eqb n 0 || leb 1 ts) ≡ true = elim nts [ inl z ↦ grind_qf (z) | inr l ↦ grind (l) ] in
+  rw (em, sym esk, en, ets, eos, ef) (grind_qf (ae, efo, le1, le2, t1, t2, t3))
+
+pub edges : (W : List ℕ) (h : Header) (ts : List Trans) (b : ℕ) → b < 256 → (o : Option Trans) → find ts b ≡ o
+  → ((k : ℕ) → k < length ts → find_input W h (tr ts k).inp ≡ some k)
+  → ((b2 : ℕ) → b2 < 256 → ((k : ℕ) → k < length ts → (tr ts k).inp ≢ b2) → find_input W h b2 ≡ none)
+  → ((k : ℕ) → k < length ts → target W h k ≡ some (tr ts k).addr)
+  → ((k : ℕ) → k < length ts → output W h k ≡ (tr ts k).out)
+  → edge W h b ≡ tedge ts b
+edges W h ts b lb none e fih fim tg ou = rw (fim b lb (find-none ts b e), e) refl
+edges W h ts b lb (some t) e fih fim tg ou =
+  let r = find-some ts b t e in
+  let fi : find_input W h b ≡ some r.0 = subst (λ x. find_input W h x ≡ some r.0) (ap (λ y. y.inp) r.2 ∙ r.3) (fih r.0 r.1) in
+  rw (fi, tg r.0 r.1, ou r.0 r.1, e, r.2) refl
+
+pub any-rt : (bs : List ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → 16 ≤ length bs → length bs < 2 ^ 64
+  → Increasing ts → ((k : ℕ) → k < length ts → (tr ts k).out < 2 ^ 64)
+  → ((k : ℕ) → k < length ts → ((tr ts k).addr ≡ 0) ⊎ ((tr ts k).addr < length bs))
+  → fo < 2 ^ 64 → (fin ≡ false → fo ≡ 0)
+  → Full (bs ++ any_bytes (length bs) fin fo ts) (length (bs ++ any_bytes (length bs) fin fo ts) - 1) fin fo ts
+unfolding decode find_input input output target
+any-rt bs fin fo ts big small inc outs addrs fos nf =
+  let start : ℕ = length bs in
+  let n : ℕ = length ts in
+  let s : Sizes = sizes start fo ts n in
+  let os : ℕ = cond s.any s.os 0 in
+  let count : ℕ = cond (leb n 63) n 0 in
+  let fl : List ℕ = cond fin (pack fo os) [] in
+  let Ob : List ℕ = downto (λ k. pack (tr ts k).out os) 0 n in
+  let O : List ℕ = cond s.any (fl ++ Ob) [] in
+  let A : List ℕ = downto (λ k. pack (delta start (tr ts k).addr) s.ts) 0 n in
+  let I : List ℕ = downto (λ k. (tr ts k).inp ∷ []) 0 n in
+  let X : List ℕ = cond (ltb 32 n) (index ts n) [] in
+  let Z : List ℕ = (s.ts * 16 + os) ∷ [] in
+  let C : List ℕ = cond (eqb count 0) (cond (eqb n 256) 1 (n % 256) ∷ []) [] in
+  let St : List ℕ = (cond fin 64 0 + count) ∷ [] in
+  let Y2 : List ℕ = O ++ A in
+  let Y3 : List ℕ = Y2 ++ I in
+  let Y4 : List ℕ = Y3 ++ X in
+  let Y5 : List ℕ = Y4 ++ Z in
+  let Y6 : List ℕ = Y5 ++ C in
+  let ab : any_bytes start fin fo ts ≡ Y6 ++ St = refl in
+  let W : List ℕ = bs ++ (Y6 ++ St) in
+  let sb = sizes-bounds start fo ts n in
+  let n256 : n ≤ 256 = inc-length ts inc in
+  let w0 : Win W start (Y6 ++ St) = win-whole bs (Y6 ++ St) in
+  let wY6 = win-left W start Y6 St w0 in
+  let wSt = win-right W start Y6 St w0 in
+  let wY5 = win-left W start Y5 C wY6 in
+  let wC = win-right W start Y5 C wY6 in
+  let wY4 = win-left W start Y4 Z wY5 in
+  let wZ = win-right W start Y4 Z wY5 in
+  let wY3 = win-left W start Y3 X wY4 in
+  let wX = win-right W start Y3 X wY4 in
+  let wY2 = win-left W start Y2 I wY3 in
+  let wI = win-right W start Y2 I wY3 in
+  let wO = win-left W start O A wY2 in
+  let wA = win-right W start O A wY2 in
+  let pf = pack_size-fits fo fos in
+  let os0 : (s.any ≡ false) ⊎ ((s.any ≡ true) × ((os ≡ s.os) × (1 ≤ os))) =
+    any_cases s.any refl (λ e. let q : os ≡ s.os = grind_qf (e) in (q, omega (q, sb.1, pf.0))) in
+  let lfl : length fl ≡ cond fin os 0 = bool_cases fin (λ e. rw e (pack-length fo os)) (λ e. rw e refl) in
+  let lOb : length Ob ≡ n * os = downto-length (λ k. pack (tr ts k).out os) os 0 n (λ k. pack-length (tr ts k).out os) in
+  let lO : length O ≡ cond fin os 0 + n * os =
+    elim os0 [
+      inl e ↦ let z : os ≡ 0 = grind_qf (e) in let oz : O ≡ [] = grind_qf (e) in
+        let cz : cond {A = ℕ} fin 0 0 ≡ 0 = bool_cases fin (λ e2. rw e2 refl) (λ e2. rw e2 refl) in
+        rw (oz, z, cz) (omega)
+    | inr t ↦ let oo : O ≡ fl ++ Ob = grind_qf (t.0) in
+        rw oo (length-append fl Ob ∙ omega (lfl, lOb)) ] in
+  let lA : length A ≡ n * s.ts = downto-length (λ k. pack (delta start (tr ts k).addr) s.ts) s.ts 0 n
+    (λ k. pack-length (delta start (tr ts k).addr) s.ts) in
+  let lI : length I ≡ n = downto-length (λ k. (tr ts k).inp ∷ []) 1 0 n (λ k. refl) ∙ omega in
+  let lX : length X ≡ index_size n =
+    bool_cases (ltb 32 n) (λ e. rw e (index-length ts n)) (λ e. rw e refl) in
+  let sk : ℕ = cond (eqb count 0) 1 0 in
+  let lC : length C ≡ sk = grind_qf in
+  let lY6 : length Y6 ≡ length O + n * s.ts + n + index_size n + 1 + sk =
+    omega (length-append Y5 C, length-append Y4 Z, length-append Y3 X, length-append Y2 I, length-append O A, lA, lI, lX, lC) in
+  let lW : length W ≡ start + length Y6 + 1 = omega (length-append bs (Y6 ++ St), length-append Y6 St) in
+  let a : ℕ = start + length Y6 in
+  let la : length (bs ++ any_bytes start fin fo ts) - 1 ≡ a = omega lW in
+  -- the state byte
+  let cnt : (count ≤ 63) × ((n ≤ 63) → count ≡ n) × ((63 < n) → count ≡ 0) = grind_qf in
+  let Fv : at W a ≡ cond fin 64 0 + count = let e : a ≡ start + length Y6 + 0 = omega in ap (at W) e ∙ wSt 0 (omega) in
+  let v : ℕ = cond fin 64 0 + count in
+  let F64 : v / 64 ≡ cond fin 1 0 = bool_cases fin (λ e. rw e (omega cnt.0)) (λ e. rw e (omega cnt.0)) in
+  let Fm : v % 64 ≡ count = bool_cases fin (λ e. rw e (omega cnt.0)) (λ e. rw e (omega cnt.0)) in
+  let Ffin : eqb (v / 64) 1 ≡ fin = rw F64 (bool_cases fin (λ e. rw e refl) (λ e. rw e refl)) in
+  let F3 : eqb (v / 64) 3 ≡ false = rw F64 (bool_cases fin (λ e. rw e refl) (λ e. rw e refl)) in
+  let F2 : eqb (v / 64) 2 ≡ false = rw F64 (bool_cases fin (λ e. rw e refl) (λ e. rw e refl)) in
+  -- the number of transitions
+  let lY5 : length Y6 ≡ length Y5 + sk = length-append Y5 C ∙ ap (λ x. length Y5 + x) lC in
+  let lY4 : length Y5 ≡ length Y4 + 1 = length-append Y4 Z in
+  let Fn : any_count W a count ≡ n =
+    bool_cases (eqb count 0)
+      (λ c0.
+        let cb : ℕ = cond (eqb n 256) 1 (n % 256) in
+        let cC : C ≡ cb ∷ [] = rw c0 refl in
+        let s1 : sk ≡ 1 = rw c0 refl in
+        let e1 : a - 1 ≡ start + length Y5 + 0 = omega (lY5, s1) in
+        let A1 : at W (a - 1) ≡ cb = ap (at W) e1 ∙ wC 0 (omega (lC, s1)) ∙ ap (λ l. at l 0) cC in
+        let c0n : count ≡ 0 = grind (c0) in
+        let n63 : (n ≤ 63) ⊎ (63 < n) = omega in
+        let nn : (n ≡ 0) ⊎ (64 ≤ n) =
+          elim n63 [ inl l ↦ inl (omega (cnt.1 l, c0n)) | inr l ↦ inr (omega l) ] in
+        let r : cond (eqb cb 1) 256 cb ≡ n =
+          elim nn [ inl z ↦ grind_qf (z) | inr l ↦ grind (l, n256) ] in
+        let r2 : any_count W a count ≡ cond (eqb (at W (a - 1)) 1) 256 (at W (a - 1)) = grind_qf (c0) in
+        r2 ∙ ap (λ x. cond (eqb x 1) 256 x) A1 ∙ r)
+      (λ c1.
+        let n63 : (n ≤ 63) ⊎ (63 < n) = omega in
+        let cn : count ≡ n =
+          elim n63 [
+            inl l ↦ cnt.1 l
+          | inr l ↦ let z : count ≡ 0 = cnt.2 l in let zt : eqb count 0 ≡ true = grind (z) in absurd (cc (sym zt ∙ c1)) ] in
+        grind_qf (c1, cn)) in
+  -- the sizes
+  let Fz : at W (a - sk - 1) ≡ s.ts * 16 + os =
+    let e : a - sk - 1 ≡ start + length Y4 + 0 = omega (lY5, lY4) in ap (at W) e ∙ wZ 0 (omega) in
+  let osl : os ≤ 8 = bool_cases s.any (λ e. rw e sb.2) (λ e. rw e (omega)) in
+  let q16 : (s.ts * 16 + os) / 16 ≡ s.ts = omega osl in
+  let r16 : (s.ts * 16 + os) % 16 ≡ os = omega osl in
+  let needv : sk + 1 + index_size n + n + n * s.ts + n * os + cond fin os 0 + start ≡ a = omega (lY6, lO) in
+  let Ffo : cond (fin && not (eqb os 0)) (unpack W start os) 0 ≡ fo =
+    bool_cases fin
+      (λ ft. elim os0 [
+        inl na ↦ let z : os ≡ 0 = grind_qf (na) in rw (ft, z) (sym ((sb.4 na).0))
+      | inr ya ↦
+          let o1 : not (eqb os 0) ≡ true = grind (ya.1.1) in
+          let oo : O ≡ pack fo os ++ Ob = rw (ya.0, ft) refl in
+          let wf : Win W start (pack fo os) = win-left W start (pack fo os) Ob (subst (Win W start) oo wO) in
+          let fit : fo < 2 ^ (8 * os) = omega (pf.2, two-pow-le-two-pow (8 * pack_size fo) (8 * os) (omega (sb.1, ya.1.0))) in
+          let g : cond (fin && not (eqb os 0)) (unpack W start os) 0 ≡ unpack W start os = grind_qf (ft, o1) in
+          g ∙ win-pack W start fo os wf ∙ mod-eq_of_lt fit ])
+      (λ ff. rw ff (sym (nf ff))) in
+  let h : Header = any_header a fin n sk s.ts os start fo in
+  let nts : (n ≡ 0) ⊎ (1 ≤ s.ts) =
+    let c : (n ≡ 0) ⊎ (1 ≤ n) = omega in elim c [ inl z ↦ inl z | inr l ↦ inr (sb.5 l) ] in
+  let D : decode W a ≡ some h =
+    decode-any W a (omega big) (omega lW) (ap (λ x. eqb (x / 64) 3) Fv ∙ F3) (ap (λ x. eqb (x / 64) 2) Fv ∙ F2)
+      ∙ any_node-is W a (at W a) fin count n sk s.ts os start fo (ap (λ x. eqb (x / 64) 1) Fv ∙ Ffin)
+          (ap (λ x. x % 64) Fv ∙ Fm) refl Fn (ap (λ x. x / 16) Fz ∙ q16) (ap (λ x. x % 16) Fz ∙ r16) sb.0 osl nts needv Ffo in
+  let lY2 : length Y2 ≡ length O + n * s.ts = length-append O A ∙ ap (λ x. length O + x) lA in
+  let lY3 : length Y3 ≡ length Y2 + n = length-append Y2 I ∙ ap (λ x. length Y2 + x) lI in
+  let lY4' : length Y4 ≡ length Y3 + index_size n = length-append Y3 X ∙ ap (λ x. length Y3 + x) lX in
+  -- targets
+  let TG : (k : ℕ) → k < n → target W h k ≡ some (tr ts k).addr = λ k lt.
+    let d : ℕ = delta start (tr ts k).addr in
+    let M1 : (n - suc k) * s.ts + suc k * s.ts ≡ n * s.ts = sym (add-mul (n - suc k) (suc k) s.ts) ∙ ap (λ x. x * s.ts) (omega lt) in
+    let k1 : suc k ≡ k + 1 = omega in
+    let M2 : suc k * s.ts ≡ k * s.ts + 1 * s.ts = ap (λ x. x * s.ts) k1 ∙ add-mul k 1 s.ts in
+    let wb = win-block W (start + length O) (λ i. pack (delta start (tr ts i).addr) s.ts) s.ts n k
+      (λ i. pack-length (delta start (tr ts i).addr) s.ts) lt wA in
+    let dsmall : d < 2 ^ 64 = grind_qf (small) in
+    let pd = pack_size-fits d dsmall in
+    let fit : d < 2 ^ (8 * s.ts) = omega (pd.2, two-pow-le-two-pow (8 * pack_size d) (8 * s.ts) (omega ((sb.3 k lt).0))) in
+    let pos : a - sk - 1 - index_size n - n - k * s.ts - s.ts ≡ start + length O + (n - suc k) * s.ts =
+      omega (lY6, M1, M2) in
+    let U : unpack W (a - sk - 1 - index_size n - n - k * s.ts - s.ts) s.ts ≡ d =
+      ap (λ q. unpack W q s.ts) pos ∙ win-pack W (start + length O + (n - suc k) * s.ts) d s.ts wb ∙ mod-eq_of_lt fit in
+    let g : target W h k ≡ less start (unpack W (a - sk - 1 - index_size n - n - k * s.ts - s.ts) s.ts) = refl in
+    g ∙ ap (less start) U ∙ less-delta start (tr ts k).addr (addrs k lt) in
+  -- outputs
+  let OU : (k : ℕ) → k < n → output W h k ≡ (tr ts k).out = λ k lt.
+    elim os0 [
+      inl na ↦
+        let z : os ≡ 0 = grind_qf (na) in
+        let g : output W h k ≡ 0 = grind_qf (z) in
+        g ∙ sym ((sb.4 na).1 k lt)
+    | inr ya ↦
+        let ov : ℕ = (tr ts k).out in
+        let o1 : eqb os 0 ≡ false = grind (ya.1.1) in
+        let oo : O ≡ fl ++ Ob = rw ya.0 refl in
+        let wOb : Win W (start + length fl) Ob = win-right W start fl Ob (subst (Win W start) oo wO) in
+        let wb = win-block W (start + length fl) (λ i. pack (tr ts i).out os) os n k
+          (λ i. pack-length (tr ts i).out os) lt wOb in
+        let M1 : (n - suc k) * os + suc k * os ≡ n * os = sym (add-mul (n - suc k) (suc k) os) ∙ ap (λ x. x * os) (omega lt) in
+        let k1 : suc k ≡ k + 1 = omega in
+        let M2 : suc k * os ≡ k * os + 1 * os = ap (λ x. x * os) k1 ∙ add-mul k 1 os in
+        let pos : a - sk - 1 - (index_size n + n + n * s.ts) - k * os - os ≡ start + length fl + (n - suc k) * os =
+          omega (lY6, lO, lfl, M1, M2) in
+        let po = pack_size-fits ov (outs k lt) in
+        let fit : ov < 2 ^ (8 * os) = omega (po.2, two-pow-le-two-pow (8 * pack_size ov) (8 * os) (omega ((sb.3 k lt).1, ya.1.0))) in
+        let U : unpack W (a - sk - 1 - (index_size n + n + n * s.ts) - k * os - os) os ≡ ov =
+          ap (λ q. unpack W q os) pos ∙ win-pack W (start + length fl + (n - suc k) * os) ov os wb ∙ mod-eq_of_lt fit in
+        let g : output W h k ≡ unpack W (a - sk - 1 - (index_size n + n + n * s.ts) - k * os - os) os = grind_qf (o1) in
+        g ∙ U ] in
+  -- inputs
+  let IX : ltb 32 n ≡ true → (b : ℕ) → b < 256 → at W (a - sk - 1 - 256 + b) ≡ get_or (index ts n) b 0 = λ yes b lb.
+    let xx : X ≡ index ts n = rw yes refl in
+    let ix : index_size n ≡ 256 = rw yes refl in
+    let pos : a - sk - 1 - 256 + b ≡ start + length Y3 + b = omega (lY6, lY5, lY4, lY4', ix) in
+    ap (at W) pos ∙ wX b (omega (lX, ix, lb)) ∙ ap (λ l. at l b) xx in
+  let IS : ltb 32 n ≡ false → (j : ℕ) → j < n → at W (a - sk - 1 - n + j) ≡ (tr ts (n - 1 - j)).inp = λ no j lj.
+    let ix : index_size n ≡ 0 = rw no refl in
+    let pos : a - sk - 1 - n + j ≡ start + length Y2 + j = omega (lY6, lY5, lY4, lY4', lY3, ix) in
+    ap (at W) pos ∙ win-input W (start + length Y2) (λ k. (tr ts k).inp) n j lj wI in
+  let FIH : (k : ℕ) → k < n → find_input W h (tr ts k).inp ≡ some k = λ k lt.
+    let b : ℕ = (tr ts k).inp in
+    let lb : b < 256 = inc.0 k lt in
+    bool_cases (ltb 32 n)
+      (λ yes.
+        let v : at W (a - sk - 1 - 256 + b) ≡ k =
+          IX yes b lb ∙ index-hit ts k n inc lt (omega) ∙ mod-eq_of_lt (omega (lt, n256)) in
+        let lk : ltb k n ≡ true = grind (lt) in
+        let g : find_input W h b ≡ cond (ltb (at W (a - sk - 1 - 256 + b)) n) (some (at W (a - sk - 1 - 256 + b))) none =
+          grind_qf (yes) in
+        g ∙ rw (v, lk) refl)
+      (λ no.
+        let j0 : ℕ = n - 1 - k in
+        let sh : scan W (a - sk - 1 - n) n b ≡ some j0 =
+          scan-hit W (a - sk - 1 - n) n b j0 (omega lt)
+            (IS no j0 (omega lt) ∙ ap (λ x. (tr ts x).inp) (omega lt))
+            (λ j l. λ q. absurd (omega (inc.1 k (n - 1 - j) (omega (l, lt)) (omega (l, lt)), IS no j (omega (l, lt)) , q))) in
+        let g : find_input W h b ≡ elim (scan W (a - sk - 1 - n) n b) [ none ↦ none | some p ↦ some (n - p - 1) ] =
+          grind_qf (no) in
+        g ∙ rw sh (ap some (omega lt))) in
+  let FIM : (b : ℕ) → b < 256 → ((k : ℕ) → k < n → (tr ts k).inp ≢ b) → find_input W h b ≡ none = λ b lb miss.
+    bool_cases (ltb 32 n)
+      (λ yes.
+        let v : at W (a - sk - 1 - 256 + b) ≡ 255 = IX yes b lb ∙ index-miss ts b n lb miss in
+        let n255 : n ≤ 255 =
+          let c : (n ≤ 255) ⊎ (n ≡ 256) = omega n256 in
+          elim c [ inl l ↦ l | inr q ↦ absurd (miss b (omega (q, lb)) (inc-full ts b inc q lb)) ] in
+        let lk : ltb 255 n ≡ false = grind (n255) in
+        let g : find_input W h b ≡ cond (ltb (at W (a - sk - 1 - 256 + b)) n) (some (at W (a - sk - 1 - 256 + b))) none =
+          grind_qf (yes) in
+        g ∙ rw (v, lk) refl)
+      (λ no.
+        let sm : scan W (a - sk - 1 - n) n b ≡ none =
+          scan-miss W (a - sk - 1 - n) n b (λ j l. λ q. miss (n - 1 - j) (omega l) (sym (IS no j l) ∙ q)) in
+        let g : find_input W h b ≡ elim (scan W (a - sk - 1 - n) n b) [ none ↦ none | some p ↦ some (n - p - 1) ] =
+          grind_qf (no) in
+        g ∙ rw sm refl) in
+  -- inputs by index
+  let IN : (k : ℕ) → k < n → input W h k ≡ (tr ts k).inp = λ k lt.
+    bool_cases (ltb 32 n)
+      (λ yes.
+        let ix : index_size n ≡ 256 = rw yes refl in
+        let pos : a - sk - 1 - index_size n - k - 1 ≡ start + length Y2 + (n - 1 - k) = omega (lY6, lY5, lY4, lY4', lY3, ix, lt) in
+        let g : input W h k ≡ at W (a - sk - 1 - index_size n - k - 1) = refl in
+        g ∙ ap (at W) pos ∙ win-input W (start + length Y2) (λ i. (tr ts i).inp) n (n - 1 - k) (omega lt) wI
+          ∙ ap (λ x. (tr ts x).inp) (omega lt))
+      (λ no.
+        let ix : index_size n ≡ 0 = rw no refl in
+        let pos : a - sk - 1 - index_size n - k - 1 ≡ start + length Y2 + (n - 1 - k) = omega (lY6, lY5, lY4, lY4', lY3, ix, lt) in
+        let g : input W h k ≡ at W (a - sk - 1 - index_size n - k - 1) = refl in
+        g ∙ ap (at W) pos ∙ win-input W (start + length Y2) (λ i. (tr ts i).inp) n (n - 1 - k) (omega lt) wI
+          ∙ ap (λ x. (tr ts x).inp) (omega lt)) in
+  (h, ap (decode W) la ∙ D, refl, refl, refl, (λ k lt. (IN k lt, OU k lt, TG k lt)),
+   λ b lb. edges W h ts b lb (find ts b) refl FIH FIM TG OU)
+
+-- ---- Any node
+
+-- What the builder keeps of each transition: increasing inputs, outputs of 64 bits, and targets that are the empty
+-- final node or a node written before `start`.
+abbrev pub TransOk : ℕ → List Trans → Type 0
+TransOk start ts =
+  Increasing ts × ((k : ℕ) → k < length ts → (tr ts k).out < 2 ^ 64)
+    × ((k : ℕ) → k < length ts → ((tr ts k).addr ≡ 0) ⊎ ((16 ≤ (tr ts k).addr) × ((tr ts k).addr < start)))
+
+pub node-rt : (bs : List ℕ) (la : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → 16 ≤ length bs → length bs < 2 ^ 64
+  → (la ≡ 1) ⊎ (la + 1 ≡ length bs) → TransOk (length bs) ts → fo < 2 ^ 64 → (fin ≡ false → fo ≡ 0)
+  → Full (bs ++ node_bytes la (length bs) fin fo ts) (length (bs ++ node_bytes la (length bs) fin fo ts) - 1) fin fo ts
+node-rt bs la fin fo ts big small lla tok fos nf =
+  let addrs : (k : ℕ) → k < length ts → ((tr ts k).addr ≡ 0) ⊎ ((tr ts k).addr < length bs) = λ k lt.
+    elim (tok.2 k lt) [ inl z ↦ inl z | inr p ↦ inr p.1 ] in
+  let anyc : Full (bs ++ any_bytes (length bs) fin fo ts) (length (bs ++ any_bytes (length bs) fin fo ts) - 1) fin fo ts =
+    any-rt bs fin fo ts big small tok.0 tok.1 addrs fos nf in
+  bool_cases (not (eqb (length ts) 1) || fin)
+    (λ c. subst (λ nb. Full (bs ++ nb) (length (bs ++ nb) - 1) fin fo ts) (sym (rw c refl)) anyc)
+    (λ c. single ts c tok)
+  where
+    single : (ts2 : List Trans) → (not (eqb (length ts2) 1) || fin) ≡ false → TransOk (length bs) ts2
+      → Full (bs ++ node_bytes la (length bs) fin fo ts2) (length (bs ++ node_bytes la (length bs) fin fo ts2) - 1) fin fo ts2
+    single [] c tok2 = absurd (cc c)
+    single (u ∷ v ∷ rest) c tok2 =
+      let z : eqb (length (u ∷ v ∷ rest)) 1 ≡ true = grind_qf (c) in
+      let l2 : length (u ∷ v ∷ rest) ≡ suc (suc (length rest)) = refl in
+      absurd (grind (z, l2))
+    single (t ∷ []) c tok2 =
+      let ff : fin ≡ false = c in
+      let fo0 : fo ≡ 0 = nf ff in
+      let lt : t.inp < 256 = tok2.0.0 0 (omega) in
+      let osmall : t.out < 2 ^ 64 = tok2.1 0 (omega) in
+      let ad = tok2.2 0 (omega) in
+      let F : Full (bs ++ node_bytes la (length bs) false 0 (t ∷ [])) (length (bs ++ node_bytes la (length bs) false 0 (t ∷ [])) - 1) false 0 (t ∷ []) =
+        bool_cases (eqb t.addr la && eqb t.out 0)
+          (λ e.
+            let al : t.addr ≡ la = grind_qf (e) in
+            let o0 : t.out ≡ 0 = grind (e) in
+            let l1 : t.addr + 1 ≡ length bs =
+              elim lla [ inl q ↦ elim ad [ inl z ↦ absurd (omega (al, q, z)) | inr p ↦ absurd (omega (al, q, p.0)) ]
+                       | inr q ↦ omega (al, q) ] in
+            subst (λ nb. Full (bs ++ nb) (length (bs ++ nb) - 1) false 0 (t ∷ [])) (sym (rw e refl))
+              (next-rt bs t big lt o0 l1))
+          (λ e.
+            let ad2 : (t.addr ≡ 0) ⊎ (t.addr < length bs) = elim ad [ inl z ↦ inl z | inr p ↦ inr p.1 ] in
+            subst (λ nb. Full (bs ++ nb) (length (bs ++ nb) - 1) false 0 (t ∷ [])) (sym (rw e refl))
+              (one-rt bs t big small lt osmall ad2)) in
+      subst (λ f. Full (bs ++ node_bytes la (length bs) f fo (t ∷ [])) (length (bs ++ node_bytes la (length bs) f fo (t ∷ [])) - 1) f fo (t ∷ []))
+        (sym ff) (subst (λ o. Full (bs ++ node_bytes la (length bs) false o (t ∷ [])) (length (bs ++ node_bytes la (length bs) false o (t ∷ [])) - 1) false o (t ∷ [])) (sym fo0) F)

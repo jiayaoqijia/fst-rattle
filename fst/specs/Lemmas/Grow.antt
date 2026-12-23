@@ -1,0 +1,123 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The builder after the rest of a new key went in is sound.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Frame, Trans, empty_frame, frame, frame_end, tr
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, seg
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Popping use Wf
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Lemmas.Suffix use SfxFacts, SfxHyp, ch-seg, ch-start, fin, mid, mids, mids-at, mids-end, mids-length, sfx, sfx_top
+from native.Bool use eqb, leb, ltb
+from native.List use drop, elements, get_or, get_or-drop, length, length-drop, lengths, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bytes-at : (key : List ℕ) → Bytes key → (j : ℕ) → get_or key j 0 < 256
+bytes-at [] bk j = omega
+bytes-at (b ∷ key) bk zero = bk.0
+bytes-at (b ∷ key) bk (suc j) = bytes-at key bk.1 j
+
+pub transok-nil : (s : ℕ) → TransOk s []
+transok-nil s = ((λ k lk. absurd (omega lk), λ j k l lk. absurd (omega lk)), (λ k lk. absurd (omega lk)), (λ k lk. absurd (omega lk)))
+
+-- A frame above `i` is one of the rest of the key, or the final one on top.
+pub sfx-high : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → SfxHyp r i key0 → SfxFacts r i key0 out
+  → (j : ℕ) → i < j → j < length (sfx r i key0 out).frames
+  → ((frame (sfx r i key0 out) j ≡ mid (length r.trans) (get_or key0 j 0)) × (j + 1 < length (sfx r i key0 out).frames))
+    ⊎ ((frame (sfx r i key0 out) j ≡ fin (length r.trans)) × (j + 1 ≡ length (sfx r i key0 out).frames))
+sfx-high r i key0 out H F j l1 l2 =
+  let rest : List ℕ = drop (i + 1) key0 in
+  let t : ℕ = j - (i + 1) in
+  let jt : i + 1 + t ≡ j = omega l1 in
+  let ft : frame (sfx r i key0 out) j ≡ get_or (mids (length r.trans) rest) t (empty_frame false) =
+    ap (frame (sfx r i key0 out)) (sym jt) ∙ F.8 t in
+  let lr : length rest ≡ length key0 - (i + 1) = length-drop (i + 1) key0 in
+  let c : (t < length rest) ⊎ (t ≡ length rest) = omega (l2, F.3, lr, H.1, jt) in
+  elim c [
+    inl l ↦
+      let g : get_or rest t 0 ≡ get_or key0 j 0 = get_or-drop (i + 1) key0 t 0 ∙ ap (λ x. get_or key0 x 0) jt in
+      inl (ft ∙ mids-at (length r.trans) rest t l ∙ ap (mid (length r.trans)) g, omega (l, F.3, lr, H.1, jt))
+  | inr q ↦
+      inr (ft ∙ ap (λ x. get_or (mids (length r.trans) rest) x (empty_frame false)) q ∙ mids-end (length r.trans) rest,
+           omega (q, F.3, lr, H.1, jt)) ]
+
+pub sfx-end-high : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → SfxFacts r i key0 out
+  → (j : ℕ) → i < j → j < length (sfx r i key0 out).frames
+  → ((frame (sfx r i key0 out) j).start ≡ length r.trans) × (frame_end (sfx r i key0 out) j ≡ length r.trans)
+sfx-end-high r i key0 out F j l1 l2 =
+  let S : Builder = sfx r i key0 out in
+  let fs : List Frame = set r.frames i (sfx_top r i key0 out) in
+  let rest : List ℕ = drop (i + 1) key0 in
+  let s1 : (frame S j).start ≡ length r.trans = ch-start S fs rest F.4 j (omega (l1, F.5)) l2 in
+  ( s1
+  , bool_cases (ltb (j + 1) (length S.frames))
+      (λ c. let s2 : (frame S (j + 1)).start ≡ length r.trans = ch-start S fs rest F.4 (j + 1) (omega (l1, F.5)) (grind (c)) in
+        grind_qf (c, s2))
+      (λ c. grind_qf (c)) )
+
+pub sfx-wf : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → Wf r → SfxHyp r i key0 → SfxFacts r i key0 out
+  → Bytes key0 → out < 2 ^ 64 → Wf (sfx r i key0 out)
+sfx-wf r i key0 out wf H F bk ob =
+  let S : Builder = sfx r i key0 out in
+  let L2 : ℕ = length S.frames in
+  let three : (j : ℕ) → (j < i) ⊎ ((j ≡ i) ⊎ (i < j)) = λ j. omega in
+  let lr : (j : ℕ) → j ≤ i → j < length r.frames = λ j l. omega (l, H.0) in
+  ( omega F.3
+  , (λ j lj. elim (three j) [
+        inl l ↦ let sj = wf.1 j (lr j (omega l)) in (omega ((F.6 j (omega l)), F.7 j (omega l), sj.0), omega (F.7 j (omega l), sj.1))
+      | inr c ↦ elim c [
+          inl q ↦ let sj = wf.1 j (lr j (omega q)) in (omega ((F.6 j (omega q)), F.7 j (omega q), sj.0), omega (F.7 j (omega q), sj.1))
+        | inr l ↦ let e = sfx-end-high r i key0 out F j l lj in (omega (e.0, e.1), omega e.1) ] ])
+  , (λ j lj. elim (three j) [
+        inl l ↦ subst (TransOk (length r.bytes)) (sym (F.2 j (omega l))) (wf.2 j (lr j (omega l)))
+      | inr c ↦ elim c [
+          inl q ↦ subst (TransOk (length r.bytes)) (sym (F.2 j (omega q))) (wf.2 j (lr j (omega q)))
+        | inr l ↦ subst (TransOk (length r.bytes)) (sym (ch-seg S (set r.frames i (sfx_top r i key0 out)) (drop (i + 1) key0) F.4 j
+            (omega (l, F.5)) lj)) (transok-nil (length r.bytes)) ] ])
+  , (λ j lj h. elim (three j) [
+        inl l ↦
+          let fj = F.0 j l in
+          let w = wf.3 j (lr j (omega l)) (sym (ap (λ f. f.has_last) fj) ∙ h) in
+          subst (λ g. ((k : ℕ) → k < length g → (tr g k).inp < (frame S j).last_inp) × ((frame S j).last_inp < 256)
+              × ((frame S j).last_out < 2 ^ 64)) (sym (F.2 j (omega l)))
+            (subst (λ fr. ((k : ℕ) → k < length (seg r j) → (tr (seg r j) k).inp < fr.last_inp) × (fr.last_inp < 256)
+              × (fr.last_out < 2 ^ 64)) (sym fj) w)
+      | inr c ↦ elim c [
+          inl q ↦
+            subst (λ x. ((k : ℕ) → k < length (seg S x) → (tr (seg S x) k).inp < (frame S x).last_inp) × ((frame S x).last_inp < 256)
+                × ((frame S x).last_out < 2 ^ 64)) (sym q)
+              (subst (λ g. ((k : ℕ) → k < length g → (tr g k).inp < (frame S i).last_inp) × ((frame S i).last_inp < 256)
+                  × ((frame S i).last_out < 2 ^ 64)) (sym (F.2 i (omega)))
+                (subst (λ fr. ((k : ℕ) → k < length (seg r i) → (tr (seg r i) k).inp < fr.last_inp) × (fr.last_inp < 256)
+                    × (fr.last_out < 2 ^ 64)) (sym F.1) (H.3, bytes-at key0 bk i, ob)))
+        | inr l ↦
+            let nil : List Trans = [] in
+            let sg : seg S j ≡ nil = ch-seg S (set r.frames i (sfx_top r i key0 out)) (drop (i + 1) key0) F.4 j (omega (l, F.5)) lj in
+            elim (sfx-high r i key0 out H F j l lj) [
+              inl p ↦ subst (λ g. ((k : ℕ) → k < length g → (tr g k).inp < (frame S j).last_inp) × ((frame S j).last_inp < 256)
+                    × ((frame S j).last_out < 2 ^ 64)) (sym sg)
+                  (subst (λ fr. ((k : ℕ) → k < length nil → (tr nil k).inp < fr.last_inp) × (fr.last_inp < 256)
+                    × (fr.last_out < 2 ^ 64)) (sym p.0) ((λ k lk. absurd (omega lk)), bytes-at key0 bk j, omega))
+            | inr p ↦ absurd (cc (sym h ∙ ap (λ f. f.has_last) p.0)) ] ] ])
+  , (λ j lj. elim (three j) [
+        inl l ↦ subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym (F.0 j l)) (wf.4 j (lr j (omega l)))
+      | inr c ↦ elim c [
+          inl q ↦ subst (λ x. ((frame S x).final_out < 2 ^ 64) × ((frame S x).final ≡ false → (frame S x).final_out ≡ 0)) (sym q)
+              (subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym F.1) (wf.4 i (omega H.0)))
+        | inr l ↦ elim (sfx-high r i key0 out H F j l lj) [
+              inl p ↦ subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym p.0) (omega, λ e. refl)
+            | inr p ↦ subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym p.0) (omega, λ e. refl) ] ] ])
+  , (λ j lj. elim (three j) [
+        inl l ↦ ap (λ f. f.has_last) (F.0 j l) ∙ (H.2 j l).0
+      | inr c ↦ elim c [
+          inl q ↦ subst (λ x. (frame S x).has_last ≡ true) (sym q) (ap (λ f. f.has_last) F.1)
+        | inr l ↦ elim (sfx-high r i key0 out H F j l (omega lj)) [
+              inl p ↦ ap (λ f. f.has_last) p.0
+            | inr p ↦ absurd (omega (p.1, lj)) ] ] ])
+  , wf.6, wf.7, wf.8 )

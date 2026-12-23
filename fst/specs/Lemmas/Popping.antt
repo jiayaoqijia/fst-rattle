@@ -1,0 +1,180 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Writing the top frame as a node, and taking it away, keeps what the frames stand for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Frame, Trans, compile, empty_frame, frame, frame_end, pop_compile, tr
+from Rattle.fst.specs.Lemmas.Compile use Addr, Compiled, Ext, LastOk, RegOk, compile-ok
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, fl-sim, seg, seg-top
+from Rattle.fst.specs.Lemmas.Look use Node, find, follow, look, node-cons, node-nil, tedge
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Pieces use find-some
+from Rattle.fst.specs.Lemmas.Stable use Bytes, look-stable
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-take, elements, get_or, get_or-take, length, length-append, length-drop, length-take, lengths, take,
+    take-take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a builder keeps true between its steps.
+abbrev pub Wf : Builder → Type 0
+Wf st =
+  (1 ≤ length st.frames) × Starts st
+  × ((j : ℕ) → j < length st.frames → TransOk (length st.bytes) (seg st j))
+  × ((j : ℕ) → j < length st.frames → (frame st j).has_last ≡ true →
+      ((k : ℕ) → k < length (seg st j) → (tr (seg st j) k).inp < (frame st j).last_inp)
+      × ((frame st j).last_inp < 256) × ((frame st j).last_out < 2 ^ 64))
+  × ((j : ℕ) → j < length st.frames →
+      ((frame st j).final_out < 2 ^ 64) × ((frame st j).final ≡ false → (frame st j).final_out ≡ 0))
+  × ((j : ℕ) → j + 1 < length st.frames → (frame st j).has_last ≡ true)
+  × RegOk st × LastOk st × (16 ≤ length st.bytes)
+
+-- A transition leads into the shorter buffer, so the longer one answers the same.
+pub follow-stable : (bs m : List ℕ) (ts : List Trans) (acc b : ℕ) (key : List ℕ)
+  → ((k : ℕ) → k < length ts → (tr ts k).addr < length bs) → Bytes key
+  → follow (bs ++ m) acc key (tedge ts b) ≡ follow bs acc key (tedge ts b)
+follow-stable bs m ts acc b key lt bk = go (find ts b) refl
+  where
+    go : (o : Option Trans) → find ts b ≡ o → follow (bs ++ m) acc key (tedge ts b) ≡ follow bs acc key (tedge ts b)
+    go none e = rw e refl
+    go (some t) e =
+      let r = find-some ts b t e in
+      let l : t.addr < length bs = subst (λ u. u.addr < length bs) r.2 (lt r.0 r.1) in
+      rw e (look-stable bs m key t.addr (add64 acc t.out) l bk)
+
+pub transok-mono : (s s2 : ℕ) (ts : List Trans) → s ≤ s2 → TransOk s ts → TransOk s2 ts
+transok-mono s s2 ts le t = (t.0, t.1, λ k lt. elim (t.2 k lt) [ inl z ↦ inl z | inr p ↦ inr (p.0, omega (p.1, le)) ])
+
+pub starts-mono : (st : Builder) (j d : ℕ) → Starts st → j + 1 + d < length st.frames
+  → frame_end st j ≤ (frame st (j + 1 + d)).start
+starts-mono st j zero sts lt =
+  let e : frame_end st j ≡ (frame st (j + 1)).start = grind_qf (lt) in
+  let z : j + 1 + 0 ≡ j + 1 = omega in
+  omega (e, ap (λ x. (frame st x).start) z)
+starts-mono st j (suc d) sts lt =
+  let ih : frame_end st (j + 1) ≤ (frame st (j + 1 + 1 + d)).start = starts-mono st (j + 1) d sts (omega lt) in
+  let e : frame_end st j ≡ (frame st (j + 1)).start = grind_qf (lt) in
+  let s1 = sts (j + 1) (omega lt) in
+  let z : j + 1 + 1 + d ≡ j + 1 + suc d = omega in
+  omega (ih, e, s1.0, ap (λ x. (frame st x).start) z)
+
+-- The addresses of a frame's transitions are in the buffer.
+pub seg-addrs : (st : Builder) (j : ℕ) → Wf st → j < length st.frames
+  → (k : ℕ) → k < length (seg st j) → (tr (seg st j) k).addr < length st.bytes
+seg-addrs st j wf lj k lk = elim ((wf.2 j lj).2 k lk) [ inl z ↦ omega (z, wf.8) | inr p ↦ p.1 ]
+
+-- A frame with no last transition, written as a node at `a`, answers as the frame.
+pub top-look : (st1 : Builder) (bs2 m : List ℕ) (a q i A : ℕ) (key : List ℕ) → bs2 ≡ st1.bytes ++ m
+  → Node bs2 a (frame st1 i).final (frame st1 i).final_out (seg st1 i) → (frame st1 i).has_last ≡ false
+  → ((k : ℕ) → k < length (seg st1 i) → (tr (seg st1 i) k).addr < length st1.bytes) → Bytes key
+  → look bs2 a A key ≡ fl st1 q i A key
+unfolding fl
+top-look st1 bs2 m a q i A [] eb n hl ad bk =
+  node-nil bs2 a (frame st1 i).final (frame st1 i).final_out (seg st1 i) A n
+top-look st1 bs2 m a q i A (b ∷ key) eb n hl ad bk =
+  node-cons bs2 a (frame st1 i).final (frame st1 i).final_out (seg st1 i) A b key n bk.0
+    ∙ ap (λ bs. follow bs A key (tedge (seg st1 i) b)) eb
+    ∙ follow-stable st1.bytes m (seg st1 i) A b key ad bk.1
+    ∙ sym (rw hl refl)
+
+-- The top frame written as a node: the builder and the node's address.
+abbrev pub pop1 : Builder → Builder × ℕ
+pop1 st1 =
+  let f : Frame = frame st1 (length st1.frames - 1) in
+  let r : Builder × ℕ =
+    compile (record st1 { frames = take (length st1.frames - 1) st1.frames }) f.final f.final_out (drop f.start st1.trans) in
+  (record r.0 { trans = take f.start r.0.trans }, r.1)
+
+pub pop1-ok : (st1 : Builder) (q : ℕ) → Wf st1 → 2 ≤ length st1.frames
+  → (frame st1 (length st1.frames - 1)).has_last ≡ false → length st1.bytes < 2 ^ 64
+  → let st3 : Builder = (pop1 st1).0 in
+    let a : ℕ = (pop1 st1).1 in
+    Wf st3 × Ext st1 st3 × Addr st3.bytes a × (length st3.frames + 1 ≡ length st1.frames)
+    × ((j : ℕ) → j < length st3.frames → frame st3 j ≡ frame st1 j)
+    × (st3.has_last ≡ st1.has_last) × (st3.last ≡ st1.last) × (st3.len ≡ st1.len)
+    × ((key : List ℕ) (j acc : ℕ) → j < length st3.frames → Bytes key → fl st3 a j acc key ≡ fl st1 q j acc key)
+    × ((j : ℕ) → j < length st3.frames → seg st3 j ≡ seg st1 j)
+pop1-ok st1 q wf l2 top small =
+  let L : ℕ = length st1.frames in
+  let i : ℕ = L - 1 in
+  let f : Frame = frame st1 i in
+  let S : List Trans = drop f.start st1.trans in
+  let stA : Builder = record st1 { frames = take i st1.frames } in
+  let r : Builder × ℕ = compile stA f.final f.final_out S in
+  let st3 : Builder = record r.0 { trans = take f.start r.0.trans } in
+  let a : ℕ = r.1 in
+  let sti = wf.1 i (omega l2) in
+  let segi : seg st1 i ≡ S = seg-top st1 (omega l2) (omega (sti.0, sti.1)) in
+  let tok : TransOk (length st1.bytes) S = subst (TransOk (length st1.bytes)) segi (wf.2 i (omega l2)) in
+  let fv = wf.4 i (omega l2) in
+  let C : Compiled stA f.final f.final_out S r = compile-ok stA f.final f.final_out S wf.6 wf.7 wf.8 small tok fv.0 fv.1 in
+  let m : List ℕ = C.0.0 in
+  let BY : st3.bytes ≡ st1.bytes ++ m = C.0.1 in
+  let LBY : length st1.bytes ≤ length st3.bytes = omega (ap length BY ∙ length-append st1.bytes m) in
+  let FR : st3.frames ≡ take i st1.frames = C.5 in
+  let LF : length st3.frames ≡ i = ap length FR ∙ length-take i st1.frames ∙ omega l2 in
+  let TR : st3.trans ≡ take f.start st1.trans = ap (take f.start) C.6 in
+  let LT : length st3.trans ≡ f.start = ap length TR ∙ length-take f.start st1.trans ∙ omega (sti.0, sti.1) in
+  let FJ : (j : ℕ) → j < i → frame st3 j ≡ frame st1 j = λ j l.
+    ap (λ fs. get_or fs j (empty_frame false)) FR ∙ get_or-take i st1.frames j (empty_frame false) l in
+  let FE : (j : ℕ) → j < i → frame_end st3 j ≡ frame_end st1 j = λ j l.
+    let c : (j + 1 < i) ⊎ (j + 1 ≡ i) = omega l in
+    elim c [
+      inl l2b ↦
+        let e3 : frame_end st3 j ≡ (frame st3 (j + 1)).start = grind_qf (LF, l2b) in
+        let e1 : frame_end st1 j ≡ (frame st1 (j + 1)).start = grind_qf (l2b, l2) in
+        e3 ∙ ap (λ x. x.start) (FJ (j + 1) l2b) ∙ sym e1
+    | inr qq ↦
+        let e3 : frame_end st3 j ≡ length st3.trans = grind_qf (LF, qq) in
+        let e1 : frame_end st1 j ≡ (frame st1 (j + 1)).start = grind_qf (qq, l2) in
+        e3 ∙ LT ∙ ap (λ x. (frame st1 x).start) (sym qq) ∙ sym e1 ] in
+  let hl_i : (frame st1 i).has_last ≡ false = top in
+  let EM : (j : ℕ) → j < i → frame_end st1 j ≤ f.start = λ j l.
+    let z : j + 1 + (i - j - 1) ≡ i = omega l in
+    subst (λ x. frame_end st1 j ≤ (frame st1 x).start) z (starts-mono st1 j (i - j - 1) wf.1 (omega (l, l2))) in
+  let SG : (j : ℕ) → j < i → seg st3 j ≡ seg st1 j = λ j l.
+    let s : ℕ = (frame st1 j).start in
+    let e : ℕ = frame_end st1 j in
+    let stj = wf.1 j (omega (l, l2)) in
+    let d1 : drop s (take f.start st1.trans) ≡ take (f.start - s) (drop s st1.trans) = drop-take s f.start st1.trans in
+    let d2 : take (e - s) (take (f.start - s) (drop s st1.trans)) ≡ take (e - s) (drop s st1.trans) =
+      take-take (e - s) (f.start - s) (drop s st1.trans) ∙ ap (λ k. take k (drop s st1.trans)) (omega (EM j l, stj.0)) in
+    rw (FJ j l, FE j l, TR, d1) d2 in
+  let lj : (j : ℕ) → j < length st3.frames → j < i = λ j l. omega (l, LF) in
+  let wf3 : Wf st3 =
+    ( omega (LF, l2)
+    , (λ j l. let sj = wf.1 j (omega (lj j l, l2)) in
+        (omega (ap (λ x. x.start) (FJ j (lj j l)), FE j (lj j l), sj.0), omega (FE j (lj j l), EM j (lj j l), LT)))
+    , (λ j l. subst (TransOk (length st3.bytes)) (sym (SG j (lj j l)))
+        (transok-mono (length st1.bytes) (length st3.bytes) (seg st1 j) LBY (wf.2 j (omega (lj j l, l2)))))
+    , (λ j l hl.
+        let r4 = wf.3 j (omega (lj j l, l2)) (sym (ap (λ x. x.has_last) (FJ j (lj j l))) ∙ hl) in
+        subst (λ g. ((k : ℕ) → k < length g → (tr g k).inp < (frame st3 j).last_inp) × ((frame st3 j).last_inp < 256)
+          × ((frame st3 j).last_out < 2 ^ 64)) (sym (SG j (lj j l)))
+          (subst (λ fr. ((k : ℕ) → k < length (seg st1 j) → (tr (seg st1 j) k).inp < fr.last_inp) × (fr.last_inp < 256)
+            × (fr.last_out < 2 ^ 64)) (sym (FJ j (lj j l))) r4))
+    , (λ j l. subst (λ fr. (fr.final_out < 2 ^ 64) × (fr.final ≡ false → fr.final_out ≡ 0)) (sym (FJ j (lj j l)))
+        (wf.4 j (omega (lj j l, l2))))
+    , (λ j l. ap (λ x. x.has_last) (FJ j (omega (l, LF))) ∙ wf.5 j (omega (l, LF, l2)))
+    , C.2, C.3, omega (LBY, wf.8) ) in
+  let fol : (j : ℕ) → j < i → (acc b : ℕ) (key : List ℕ) → Bytes key →
+      follow st3.bytes acc key (tedge (seg st3 j) b) ≡ follow st1.bytes acc key (tedge (seg st1 j) b) = λ j l acc b key bk.
+    rw (SG j l) (ap (λ bs. follow bs acc key (tedge (seg st1 j) b)) BY
+      ∙ follow-stable st1.bytes m (seg st1 j) acc b key (seg-addrs st1 j wf (omega (l, l2))) bk) in
+  let lts : (j : ℕ) → j + 1 < i → (ltb (j + 1) (length st3.frames) ≡ true) × (ltb (j + 1) (length st1.frames) ≡ true) =
+    λ j l. (grind (l, LF), grind (l, l2)) in
+  let cont : (A : ℕ) (key : List ℕ) → Bytes key →
+      cond (ltb i (length st3.frames)) (fl st3 a i A key) (look st3.bytes a A key)
+        ≡ cond (ltb i (length st1.frames)) (fl st1 q i A key) (look st1.bytes q A key) = λ A key bk.
+    let n1 : ltb i (length st3.frames) ≡ false = grind (LF) in
+    let n2 : ltb i (length st1.frames) ≡ true = grind (l2) in
+    let nd : Node st3.bytes a (frame st1 i).final (frame st1 i).final_out (seg st1 i) = subst (λ g. Node st3.bytes a f.final f.final_out g) (sym segi) C.1 in
+    rw (n1, n2) (top-look st1 st3.bytes m a q i A key BY nd hl_i (seg-addrs st1 i wf (omega l2)) bk) in
+  ( wf3, C.0, C.4, omega (LF, l2), (λ j l. FJ j (lj j l)), C.8, C.9, C.7,
+    (λ key j acc l bk. fl-sim st1 st3 q a i (omega l2) FJ fol lts cont key j acc (lj j l) bk), (λ j l. SG j (lj j l)) )

@@ -1,0 +1,127 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers in bytes: what `unpack` reads back from the bytes that `pack` wrote.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use pack, pack_size
+from Rattle.fst.specs.Format use at, unpack
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append
+from native.Nat use
+    div-add-mod, div-div-eq-div-mul, mod-lt, mod-one, mod_def, mul-add, mul_assoc, mul_comm, pow-add, pow-suc
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub pow256 : (n : ℕ) → 256 ^ n ≡ 2 ^ (8 * n)
+pow256 zero = refl
+pow256 (suc n) =
+  let e : 8 * suc n ≡ 8 * n + 8 = omega in
+  pow-suc 256 n ∙ ap (λ x. x * 256) (pow256 n) ∙ sym (ap (λ k. 2 ^ k) e ∙ pow-add 2 (8 * n) 8)
+
+-- The low digits of `v` in base `a`, then the next one in base `b`.
+pub mod_split : (v a b : ℕ) → 0 < a → 0 < b → v % (a * b) ≡ v % a + v / a % b * a
+mod_split v a b pa pb =
+  let q : ℕ = v / a / b in
+  let s : ℕ = v / a % b in
+  let r : ℕ = v % a in
+  let e1 : v ≡ a * (v / a) + r = sym (div-add-mod v a) in
+  let e2 : v / a ≡ b * q + s = sym (div-add-mod (v / a) b) in
+  let e3 : v % (a * b) ≡ v - a * b * (v / (a * b)) = mod_def v (a * b) in
+  let e4 : v / (a * b) ≡ q = sym (div-div-eq-div-mul v a b) in
+  let e5 : a * (b * q + s) ≡ a * b * q + s * a =
+    mul-add a (b * q) s ∙ ap (λ x. x + a * s) (sym (mul_assoc a b q)) ∙ ap (λ x. a * b * q + x) (mul_comm a s) in
+  let e6 : v ≡ a * b * q + s * a + r = e1 ∙ ap (λ x. a * x + r) e2 ∙ ap (λ x. x + r) e5 in
+  let e7 : v % (a * b) ≡ v - a * b * q = e3 ∙ ap (λ x. v - a * b * x) e4 in
+  omega (e6, e7)
+
+pub pack-length : (v n : ℕ) → length (pack v n) ≡ n
+unfolding pack
+pack-length v zero = refl
+pack-length v (suc n) =
+  let e : length (pack v n ++ ((v / 2 ^ (8 * n) % 256) ∷ [])) ≡ length (pack v n) + 1 =
+    length-append (pack v n) ((v / 2 ^ (8 * n) % 256) ∷ []) in
+  let r : length (pack v n) ≡ n = pack-length v n in
+  omega (e, r)
+
+pub pack-at : (v n k d : ℕ) → k < n → get_or (pack v n) k d ≡ v / 2 ^ (8 * k) % 256
+unfolding pack
+pack-at v zero k d lt = absurd (omega lt)
+pack-at v (suc n) k d lt =
+  let x : ℕ = v / 2 ^ (8 * n) % 256 in
+  let cases : (k < n) ⊎ (k ≡ n) = omega lt in
+  elim cases [
+    inl l ↦ get_or-append (pack v n) (x ∷ []) d k (subst (λ m. k < m) (sym (pack-length v n)) l) ∙ pack-at v n k d l
+  | inr q ↦
+      let e : k - length (pack v n) ≡ 0 = omega (q, pack-length v n) in
+      get_or-append_right (pack v n) (x ∷ []) d k (omega (q, pack-length v n)) ∙ ap (λ m. get_or (x ∷ []) m d) e
+        ∙ ap (λ m. v / 2 ^ (8 * m) % 256) (sym q) ]
+
+-- Bytes that hold the digits of `v`, read as a number.
+pub unpack-digits : (bs : List ℕ) (i v n : ℕ) → ((k : ℕ) → k < n → at bs (i + k) ≡ v / 2 ^ (8 * k) % 256)
+  → unpack bs i n ≡ v % 2 ^ (8 * n)
+unfolding unpack
+unpack-digits bs i v zero ds = sym (mod-one v)
+unpack-digits bs i v (suc n) ds =
+  let a : ℕ = 2 ^ (8 * n) in
+  let pa : 0 < a = two-pow-pos (8 * n) in
+  let d : at bs (i + n) ≡ v / a % 256 = ds n (omega) in
+  let rest : unpack bs i n ≡ v % a = unpack-digits bs i v n (λ k lt. ds k (omega lt)) in
+  let e8 : 8 * suc n ≡ 8 * n + 8 = omega in
+  let top : 2 ^ (8 * suc n) ≡ a * 256 = ap (λ k. 2 ^ k) e8 ∙ pow-add 2 (8 * n) 8 in
+  let sp : v % (a * 256) ≡ v % a + v / a % 256 * a = mod_split v a 256 pa omega in
+  rw (rest, d, pow256 n, top, sp) refl
+
+pub unpack-pack : (xs ys : List ℕ) (v n : ℕ) → unpack (xs ++ (pack v n ++ ys)) (length xs) n ≡ v % 2 ^ (8 * n)
+unpack-pack xs ys v n =
+  unpack-digits (xs ++ (pack v n ++ ys)) (length xs) v n (λ k lt.
+    let e : length xs + k - length xs ≡ k = omega in
+    let r : get_or (xs ++ (pack v n ++ ys)) (length xs + k) 0 ≡ v / 2 ^ (8 * k) % 256 =
+    get_or-append_right xs (pack v n ++ ys) 0 (length xs + k) omega ∙ ap (λ m. get_or (pack v n ++ ys) m 0) e
+      ∙ get_or-append (pack v n) ys 0 k (subst (λ m. k < m) (sym (pack-length v n)) lt) ∙ pack-at v n k 0 lt in r)
+
+pub pack_size-fits : (v : ℕ) → v < 2 ^ 64 → (1 ≤ pack_size v) × (pack_size v ≤ 8) × (v < 2 ^ (8 * pack_size v))
+pack_size-fits v small = grind (small)
+
+pub unpack-pack-self : (v n : ℕ) → unpack (pack v n) 0 n ≡ v % 2 ^ (8 * n)
+unpack-pack-self v n =
+  unpack-digits (pack v n) 0 v n (λ k lt.
+    let e : 0 + k ≡ k = omega in
+    ap (λ i. get_or (pack v n) i 0) e ∙ pack-at v n k 0 lt)
+
+-- ---- Windows: a list that stands in a buffer from a position on
+
+abbrev pub Win : List ℕ → ℕ → List ℕ → Type 0
+Win bs p xs = (i : ℕ) → i < length xs → at bs (p + i) ≡ at xs i
+
+pub win-whole : (bs xs : List ℕ) → Win (bs ++ xs) (length bs) xs
+win-whole bs xs i lt =
+  let e : length bs + i - length bs ≡ i = omega in
+  get_or-append_right bs xs 0 (length bs + i) (omega) ∙ ap (λ k. get_or xs k 0) e
+
+pub win-left : (bs : List ℕ) (p : ℕ) (xs ys : List ℕ) → Win bs p (xs ++ ys) → Win bs p xs
+win-left bs p xs ys w i lt =
+  w i (omega (lt, length-append xs ys)) ∙ get_or-append xs ys 0 i lt
+
+pub win-right : (bs : List ℕ) (p : ℕ) (xs ys : List ℕ) → Win bs p (xs ++ ys) → Win bs (p + length xs) ys
+win-right bs p xs ys w i lt =
+  let e : p + length xs + i ≡ p + (length xs + i) = omega in
+  let e2 : length xs + i - length xs ≡ i = omega in
+  ap (at bs) e ∙ w (length xs + i) (omega (lt, length-append xs ys))
+    ∙ get_or-append_right xs ys 0 (length xs + i) (omega) ∙ ap (λ k. get_or ys k 0) e2
+
+pub win-unpack : (bs : List ℕ) (p : ℕ) (xs : List ℕ) (i n : ℕ) → Win bs p xs → i + n ≤ length xs
+  → unpack bs (p + i) n ≡ unpack xs i n
+unfolding unpack
+win-unpack bs p xs i zero w le = refl
+win-unpack bs p xs i (suc n) w le =
+  let e : p + i + n ≡ p + (i + n) = omega in
+  rw (win-unpack bs p xs i n w (omega le), ap (at bs) e ∙ w (i + n) (omega le)) refl
+
+pub win-pack : (bs : List ℕ) (p v n : ℕ) → Win bs p (pack v n) → unpack bs p n ≡ v % 2 ^ (8 * n)
+win-pack bs p v n w =
+  let e : p ≡ p + 0 = omega in
+  ap (λ q. unpack bs q n) e ∙ win-unpack bs p (pack v n) 0 n w (omega (pack-length v n)) ∙ unpack-pack-self v n

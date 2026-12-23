@@ -28,6 +28,16 @@ or `Ok` as `opened` says. `opens_version_3` and `other_versions_refused` in
 [`fst/specs/Lemmas/Order.antt`](fst/specs/Lemmas/Order.antt) follow: each key is within the bounds, and comes after
 the key before it.
 
+**A finished map gives back what went in.** `map-get` in [`fst/specs/Lemmas/Joined.antt`](fst/specs/Lemmas/Joined.antt)
+joins the builder and the reader: if a new builder took a list of pairs in turn, each `insert` giving `Ok`, and the bytes
+of `into_inner` open as a map, then `get` gives for each key the value of its pair, and `None` for every other key.
+It needs the keys to be bytes and the values and the buffer's length to be below 2⁶⁴, which a program's own types give.
+
+**A stream of a finished map gives every pair, and no other.** `map-next` in
+[`fst/specs/Lemmas/Next.antt`](fst/specs/Lemmas/Next.antt), for the same map: each step of `next` gives a pair that went
+in, whose key is the smallest after the stream's place and below its upper bound, and a stream that was not over ends
+only when no such key is left. It needs the stream's lower bound to be bytes, which a program's types give.
+
 **Nothing panics, and everything ends**, on any bytes and any key. The library is compiled with `#![total]`.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
@@ -44,8 +54,6 @@ A program of yours that uses the library needs its own build, and gets its own p
 
 | Question | What there is instead |
 |:--|:--|
-| Does `get` of the bytes a builder wrote give exactly the inserted value, and none for other keys? | The builder and the reader are both defined over the bytes, but the theorem that joins them is not proved. The tests check it in 1,206 buffers and 590,341 answers |
-| Does a stream give every pair of the map, and no other? | Order and bounds are proved. That no pair is left out or added is tested |
 | Is the definition of the builder the crate's? | It follows the crate's code, and the bytes are the same as the crate's in every test |
 | Does a damaged buffer give the right answer? | No: the checksum is not checked. It gives an error or some answer |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |

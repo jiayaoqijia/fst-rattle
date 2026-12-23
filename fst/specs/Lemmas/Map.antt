@@ -1,0 +1,258 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a map's builder holds after pairs went in: a sound builder whose frames stand for the lookup of those pairs.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use
+    Builder, Frame, Trans, add_suffix, before, common_prefix, compile_from, empty_frame, frame, frame_end, insert,
+    insert_output, new_builder, pack, prefix_goes, prefix_step, same_bytes, tr
+from Rattle.fst.specs.Lemmas.Bytes use pack-length
+from Rattle.fst.specs.Lemmas.Compile use Ext, Good, faith-zero
+from Rattle.fst.specs.Lemmas.Freezing use cf-ext, ext-refl, ext-trans
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, seg
+from Rattle.fst.specs.Lemmas.Grow use transok-nil
+from Rattle.fst.specs.Lemmas.Insert use After, IoOut, Path, TopEmpty, io-ok
+from Rattle.fst.specs.Lemmas.Keys use eqk, fl-rec, lk, lookup, lookup-snoc
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Before use after-of
+from Rattle.fst.specs.Lemmas.Popping use Wf
+from Rattle.fst.specs.Lemmas.Prefix use TopNo
+from Rattle.fst.specs.Lemmas.Look use follow, tedge
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use drop, elements, get_or, get_or-set_same, get_or-replicate, length, length-append, length-replicate, length-set, lengths, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.fst.types use DuplicateKey, Error, OutOfOrder
+from RattleGenerated.Prelude use Err, Ok, Result
+
+abbrev pub Inv : Builder → List (List ℕ × ℕ) → Type 0
+Inv st ps =
+  Wf st × TopNo st × TopEmpty st × Path st st.last × (st.has_last ≡ false → st.last ≡ [])
+  × ((k : List ℕ) → Bytes k → fl st 1 0 0 k ≡ lookup ps k)
+
+pub get_or-past : {A : Type 0} (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+get_or-past [] i d le = refl
+get_or-past (x ∷ xs) zero d le = absurd (omega le)
+get_or-past (x ∷ xs) (suc i) d le = get_or-past xs i d (omega le)
+
+pub new-wf : Wf new_builder
+unfolding fl
+new-wf =
+  let st : Builder = new_builder in
+  let lb : length st.bytes ≡ 16 = length-append (pack 3 8) (pack 0 8) ∙ omega (pack-length 3 8, pack-length 0 8) in
+  let nil : List Trans = [] in
+  let sg : seg st 0 ≡ nil = refl in
+  ( omega
+  , (λ j l. let z : j ≡ 0 = omega l in subst (λ x. ((frame st x).start ≤ frame_end st x) × (frame_end st x ≤ length st.trans)) (sym z) (omega, omega))
+  , (λ j l. let z : j ≡ 0 = omega l in subst (λ x. TransOk (length st.bytes) (seg st x)) (sym z) (transok-nil (length st.bytes)))
+  , (λ j l h. let z : j ≡ 0 = omega l in absurd (cc (sym h ∙ ap (λ x. (frame st x).has_last) z)))
+  , (λ j l. let z : j ≡ 0 = omega l in subst (λ x. ((frame st x).final_out < 2 ^ 64) × ((frame st x).final ≡ false → (frame st x).final_out ≡ 0)) (sym z) (omega, λ e. refl))
+  , (λ j l. absurd (omega l))
+  , (λ i. let c : (i < 20000) ⊎ (20000 ≤ i) = omega in
+      elim c [ inl l ↦ inl (get_or-replicate 1 0 {i = i} 20000 l)
+             | inr g ↦ let e : get_or st.registry i 0 ≡ 0 = get_or-past st.registry i 0 (omega (g, length-replicate {A = ℕ} 20000 1)) in
+                 inr (subst (Good st.bytes) (sym e) (inl refl, faith-zero st.bytes)) ])
+  , inl refl
+  , omega lb )
+
+pub new-means : (k : List ℕ) → fl new_builder 1 0 0 k ≡ lookup [] k
+unfolding fl lk
+new-means [] = refl
+new-means (b ∷ k) = refl
+
+pub new-inv : Inv new_builder []
+new-inv = ( new-wf, refl, refl, (refl, λ j l. absurd (omega l)), (λ e. refl), (λ k bk. new-means k) )
+
+-- The empty key, which goes in only first.
+pub ins-empty : (st : Builder) (ps : List (List ℕ × ℕ)) (v : ℕ) → Inv st ps → st.has_last ≡ false → v < 2 ^ 64
+  → let S : Builder = insert_output (record st { has_last = true; last = [] }) [] v in
+    Inv S (ps ++ (([], v) ∷ [])) × Ext st S
+unfolding fl eqk
+ins-empty st ps v I hf vb =
+  let f0 : Frame = record (frame st 0) { final = true; final_out = v } in
+  let S : Builder = record st { has_last = true; last = []; len = 1; frames = set st.frames 0 f0 } in
+  let e : insert_output (record st { has_last = true; last = [] }) [] v ≡ S = refl in
+  let L1 : length st.frames ≡ 1 = I.3.0 ∙ ap (λ l. length l + 1) (I.4 hf) in
+  let LS : length S.frames ≡ 1 = length-set st.frames 0 f0 ∙ L1 in
+  let F0 : frame S 0 ≡ f0 = get_or-set_same st.frames 0 f0 (empty_frame false) (omega L1) in
+  let hl0 : (frame st 0).has_last ≡ false = ap (λ x. (frame st (x - 1)).has_last) (sym L1) ∙ I.1 in
+  let fe : frame_end S 0 ≡ frame_end st 0 =
+    let a : frame_end S 0 ≡ length st.trans = grind_qf (LS) in
+    let b : frame_end st 0 ≡ length st.trans = grind_qf (L1) in a ∙ sym b in
+  let sg : seg S 0 ≡ seg st 0 =
+    ap (λ x. take (x - (frame S 0).start) (drop (frame S 0).start st.trans)) fe
+      ∙ ap (λ s0. take (frame_end st 0 - s0) (drop s0 st.trans)) (ap (λ f. f.start) F0) in
+  let z : (j : ℕ) → j < length S.frames → j ≡ 0 = λ j l. omega (l, LS) in
+  let wf = I.0 in
+  let W : Wf S =
+    ( omega LS
+    , (λ j l. subst (λ x. ((frame S x).start ≤ frame_end S x) × (frame_end S x ≤ length S.trans)) (sym (z j l))
+        (let s0 = wf.1 0 (omega L1) in (omega (ap (λ f. f.start) F0, fe, s0.0), omega (fe, s0.1))))
+    , (λ j l. subst (λ x. TransOk (length S.bytes) (seg S x)) (sym (z j l)) (subst (TransOk (length st.bytes)) (sym sg) (wf.2 0 (omega L1))))
+    , (λ j l h. absurd (cc (sym h ∙ ap (λ x. (frame S x).has_last) (z j l) ∙ ap (λ f. f.has_last) F0 ∙ hl0)))
+    , (λ j l. subst (λ x. ((frame S x).final_out < 2 ^ 64) × ((frame S x).final ≡ false → (frame S x).final_out ≡ 0)) (sym (z j l))
+        (subst (λ f. (f.final_out < 2 ^ 64) × (f.final ≡ false → f.final_out ≡ 0)) (sym F0) (vb, λ q. absurd (cc q))))
+    , (λ j l. absurd (omega (l, LS)))
+    , wf.6, wf.7, wf.8 ) in
+  let means : (k : List ℕ) → Bytes k → fl S 1 0 0 k ≡ lookup (ps ++ (([], v) ∷ [])) k = λ k bk.
+    elim k as (λ k2. Bytes k2 → fl S 1 0 0 k2 ≡ lookup (ps ++ (([], v) ∷ [])) k2) [
+      [] ↦ λ bk2. let av : add64 0 v ≡ v = omega vb in rw (F0, lookup-snoc ps [] v []) (ap some av)
+    | b ∷ k2 ↦ λ bk2.
+        let l1 : fl S 1 0 0 (b ∷ k2) ≡ follow st.bytes 0 k2 (tedge (seg st 0) b) = rw (sg, F0, hl0) refl in
+        let l2 : fl st 1 0 0 (b ∷ k2) ≡ follow st.bytes 0 k2 (tedge (seg st 0) b) = rw hl0 refl in
+        let l3 : lookup (ps ++ (([], v) ∷ [])) (b ∷ k2) ≡ lookup ps (b ∷ k2) = lookup-snoc ps [] v (b ∷ k2) in
+        l1 ∙ sym l2 ∙ I.5 (b ∷ k2) bk2 ∙ sym l3 ] bk in
+  ( ( W, ap (λ x. (frame S (x - 1)).has_last) LS ∙ ap (λ f. f.has_last) F0 ∙ hl0
+    , ap (λ x. (frame S (x - 1)).start) LS ∙ ap (λ f. f.start) F0 ∙ ap (λ x. (frame st (x - 1)).start) (sym L1) ∙ I.2
+    , (LS, λ j l. absurd (omega l)), (λ q. absurd (cc q)), means )
+  , ext-refl st S refl )
+
+pub ok-inj : (a b : Builder) → ◌≡◌ {A = Result Builder Error} (Ok a) (Ok b) → a ≡ b
+ok-inj a b e = ap (λ r. elim r [ Ok x ↦ x | Err x ↦ a ]) e
+
+pub ps-bytes : (st : Builder) (i out : ℕ) → (prefix_step st i out).0.bytes ≡ st.bytes
+ps-bytes st i out =
+  let f : Frame = frame st i in
+  let c : ℕ = min f.last_out out in
+  bool_cases (eqb (f.last_out - c) 0) (λ e. rw e refl)
+    (λ e. rw e (bool_cases (ltb (i + 1) (length (set st.frames i (record f { last_out = c }))))
+      (λ t. rw t refl) (λ t. rw t refl)))
+
+pub cp-bytes : (fuel : ℕ) (st : Builder) (key : List ℕ) (i out : ℕ) → (common_prefix fuel st key i out).0.bytes ≡ st.bytes
+unfolding common_prefix
+cp-bytes zero st key i out = refl
+cp-bytes (suc fuel) st key i out =
+  bool_cases (prefix_goes st key i)
+    (λ g. rw g (cp-bytes fuel (prefix_step st i out).0 key (i + 1) (prefix_step st i out).1 ∙ ps-bytes st i out))
+    (λ g. rw g refl)
+
+pub io-ext : (st : Builder) (key : List ℕ) (v : ℕ) → Ext st (insert_output st key v)
+io-ext st key v =
+  bool_cases (eqb (length key) 0)
+    (λ e. rw e (ext-refl st (record st { len = 1; frames = set st.frames 0 (record (frame st 0) { final = true; final_out = v }) }) refl))
+    (λ e.
+      let r : Builder × ℕ × ℕ = common_prefix (length key) st key 0 v in
+      let cpb : r.0.bytes ≡ st.bytes = cp-bytes (length key) st key 0 v in
+      bool_cases (eqb r.1 (length key))
+        (λ e1. rw (e, e1) (ext-refl st r.0 cpb))
+        (λ e1.
+          let r0 : Builder = record r.0 { len = (r.0.len + 1) % 2 ^ 64 } in
+          let R1 : Builder = compile_from (length r0.frames) r0 r.1 1 in
+          let A : Builder = add_suffix R1 (drop r.1 key) r.2 in
+          let ab : A.bytes ≡ R1.bytes = bool_cases (eqb (length (drop r.1 key)) 0) (λ t. rw t refl) (λ t. rw t refl) in
+          rw (e, e1) (ext-trans st r0 A (ext-refl st r0 cpb) (ext-trans r0 R1 A (cf-ext (length r0.frames) r0 r.1 1) (ext-refl R1 A ab)))))
+
+pub ins-ext : (st st2 : Builder) (key : List ℕ) (v : ℕ) → insert st key v ≡ Ok st2 → Ext st st2
+ins-ext st st2 key v e =
+  bool_cases st.has_last
+    (λ h. bool_cases (same_bytes key st.last)
+      (λ s. let e2 : insert st key v ≡ Err (DuplicateKey key) = rw (h, s) refl in absurd (cc (sym e2 ∙ e)))
+      (λ s. bool_cases (before key st.last)
+        (λ b. let e2 : insert st key v ≡ Err (OutOfOrder st.last key) = rw (h, s, b) refl in absurd (cc (sym e2 ∙ e)))
+        (λ b. let e2 : insert st key v ≡ Ok (insert_output (record st { last = key }) key v) = rw (h, s, b) refl in
+          subst (Ext st) (ok-inj _ _ (sym e2 ∙ e)) (io-ext (record st { last = key }) key v))))
+    (λ h. let e2 : insert st key v ≡ Ok (insert_output (record st { has_last = true; last = key }) key v) = rw h refl in
+      subst (Ext st) (ok-inj _ _ (sym e2 ∙ e)) (io-ext (record st { has_last = true; last = key }) key v))
+
+pub length-zero : (key : List ℕ) → length key ≡ 0 → key ≡ []
+length-zero [] e = refl
+length-zero (b ∷ key) e = absurd (omega e)
+
+pub io-inv : (st : Builder) (ps : List (List ℕ × ℕ)) (key : List ℕ) (v : ℕ) (h : Bool) → Inv st ps
+  → After key st.last → Bytes key → 0 < length key → v < 2 ^ 64 → h ≡ true
+  → length (insert_output (record st { has_last = h; last = key }) key v).bytes < 2 ^ 64
+  → Inv (insert_output (record st { has_last = h; last = key }) key v) (ps ++ ((key, v) ∷ []))
+io-inv st ps key v h I af bk nz vb ht small =
+  let stx : Builder = record st { has_last = h; last = key } in
+  let X : Builder = insert_output stx key v in
+  let O : IoOut stx key v X = io-ok stx st.last key v I.0 I.1 I.2 I.3 bk nz vb af small in
+  ( O.0, O.1, O.2, subst (λ l. Path X l) (sym O.7) O.3
+  , (λ q. absurd (cc (sym q ∙ O.6 ∙ ht)))
+  , λ k bk2. O.4 k bk2 ∙ ap (cond (eqk key k) (some v)) (fl-rec st h key st.len 1 0 0 k ∙ I.5 k bk2) ∙ sym (lookup-snoc ps key v k) )
+
+-- A key that the builder takes: afterwards the frames stand for the pairs with it.
+pub ins-ok : (st st2 : Builder) (ps : List (List ℕ × ℕ)) (key : List ℕ) (v : ℕ) → Inv st ps → insert st key v ≡ Ok st2
+  → Bytes key → v < 2 ^ 64 → length st2.bytes < 2 ^ 64 → Inv st2 (ps ++ ((key, v) ∷ []))
+ins-ok st st2 ps key v I e bk vb small =
+  bool_cases st.has_last
+    (λ h. bool_cases (same_bytes key st.last)
+      (λ s. let e2 : insert st key v ≡ Err (DuplicateKey key) = rw (h, s) refl in absurd (cc (sym e2 ∙ e)))
+      (λ s. bool_cases (before key st.last)
+        (λ b. let e2 : insert st key v ≡ Err (OutOfOrder st.last key) = rw (h, s, b) refl in absurd (cc (sym e2 ∙ e)))
+        (λ b.
+          let X : Builder = insert_output (record st { has_last = st.has_last; last = key }) key v in
+          let e2 : insert st key v ≡ Ok X = rw (h, s, b) refl in
+          let E : X ≡ st2 = ok-inj _ _ (sym e2 ∙ e) in
+          let af : After key st.last = after-of key st.last s b in
+          let c : (length key ≡ 0) ⊎ (0 < length key) = omega in
+          elim c [
+            inl q ↦ absurd (af.0 (omega q, λ j l. absurd (omega (l, q))))
+          | inr nz ↦ subst (λ x. Inv x (ps ++ ((key, v) ∷ []))) E
+              (io-inv st ps key v st.has_last I af bk nz vb h (subst (λ x. length x.bytes < 2 ^ 64) (sym E) small)) ])))
+    (λ h.
+      let X : Builder = insert_output (record st { has_last = true; last = key }) key v in
+      let e2 : insert st key v ≡ Ok X = rw h refl in
+      let E : X ≡ st2 = ok-inj _ _ (sym e2 ∙ e) in
+      let lz : st.last ≡ [] = I.4 h in
+      let c : (length key ≡ 0) ⊎ (0 < length key) = omega in
+      elim c [
+        inl q ↦
+          let kz : key ≡ [] = length-zero key q in
+          subst (λ k. insert_output (record st { has_last = true; last = k }) k v ≡ st2 → Inv st2 (ps ++ ((k, v) ∷ []))) (sym kz)
+            (λ E2. subst (λ x. Inv x (ps ++ (([], v) ∷ []))) E2 (ins-empty st ps v I h vb).0) E
+      | inr nz ↦
+          let af : After key st.last =
+            subst (After key) (sym lz) ((λ p. absurd (omega (p.0, nz))), (λ i same l1 l2. absurd (omega l2))) in
+          subst (λ x. Inv x (ps ++ ((key, v) ∷ []))) E
+            (io-inv st ps key v true I af bk nz vb refl (subst (λ x. length x.bytes < 2 ^ 64) (sym E) small)) ])
+
+-- A builder that took these pairs in turn, each insert giving `Ok`.
+unfoldable pub fill : Builder → List (List ℕ × ℕ) → Result Builder Error
+fill st [] = Ok st
+fill st (p ∷ ps) = elim (insert st p.0 p.1) [ Ok st2 ↦ fill st2 ps | Err e ↦ Err e ]
+
+-- Keys of bytes, and values of 64 bits.
+abbrev pub Pairs : List (List ℕ × ℕ) → Type 0
+Pairs [] = Unit {0}
+Pairs (p ∷ ps) = Bytes p.0 × (p.1 < 2 ^ 64) × Pairs ps
+
+pub fill-ext : (st b : Builder) (ps : List (List ℕ × ℕ)) → fill st ps ≡ Ok b → Ext st b
+unfolding fill
+fill-ext st b [] e = subst (Ext st) (ok-inj st b e) (ext-refl st st refl)
+fill-ext st b (p ∷ ps) e = go (insert st p.0 p.1) refl (λ st2 e2. fill-ext st2 b ps e2)
+  where
+    go : (o : Result Builder Error) → insert st p.0 p.1 ≡ o → ((st2 : Builder) → fill st2 ps ≡ Ok b → Ext st2 b) → Ext st b
+    go (Ok st2) q rec =
+      let red : fill st (p ∷ ps) ≡ fill st2 ps = rw q refl in
+      ext-trans st st2 b (ins-ext st st2 p.0 p.1 q) (rec st2 (sym red ∙ e))
+    go (Err x) q rec =
+      let red : fill st (p ∷ ps) ≡ Err x = rw q refl in absurd (cc (sym red ∙ e))
+
+pub ext-len : (s1 s2 : Builder) → Ext s1 s2 → length s1.bytes ≤ length s2.bytes
+ext-len s1 s2 e = omega (ap length e.1 ∙ length-append s1.bytes e.0)
+
+-- After pairs that went in, the frames stand for all of them.
+pub fill-ok : (st b : Builder) (ps0 ps : List (List ℕ × ℕ)) → Inv st ps0 → fill st ps ≡ Ok b → Pairs ps
+  → length b.bytes < 2 ^ 64 → Inv b (ps0 ++ ps)
+unfolding fill
+fill-ok st b ps0 [] I e P small = subst (λ x. Inv x (ps0 ++ [])) (ok-inj st b e) (subst (Inv st) (sym (append-nil ps0)) I)
+fill-ok st b ps0 (p ∷ ps) I e P small =
+  go (insert st p.0 p.1) refl (λ st2 I2 e2. fill-ok st2 b (ps0 ++ (p ∷ [])) ps I2 e2 P.2 small)
+  where
+    go : (o : Result Builder Error) → insert st p.0 p.1 ≡ o
+      → ((st2 : Builder) → Inv st2 (ps0 ++ (p ∷ [])) → fill st2 ps ≡ Ok b → Inv b ((ps0 ++ (p ∷ [])) ++ ps))
+      → Inv b (ps0 ++ (p ∷ ps))
+    go (Ok st2) q rec =
+      let red : fill st (p ∷ ps) ≡ fill st2 ps = rw q refl in
+      let e2 : fill st2 ps ≡ Ok b = sym red ∙ e in
+      let sm2 : length st2.bytes < 2 ^ 64 = omega (ext-len st2 b (fill-ext st2 b ps e2), small) in
+      let I2 : Inv st2 (ps0 ++ (p ∷ [])) = ins-ok st st2 ps0 p.0 p.1 I q P.0 P.1 sm2 in
+      subst (Inv b) (append_assoc ps0 (p ∷ []) ps) (rec st2 I2 e2)
+    go (Err x) q rec =
+      let red : fill st (p ∷ ps) ≡ Err x = rw q refl in absurd (cc (sym red ∙ e))

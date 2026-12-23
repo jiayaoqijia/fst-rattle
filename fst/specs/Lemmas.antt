@@ -3,8 +3,39 @@
 
 -- What follows for callers. `Opening`: a buffer that opens is of version 3 and has room for its header and footer.
 -- `Order`: a stream gives each key within its bounds and after the key before it. `Sharing`: a node that the
--- registry shares reads as the node that was asked for.
+-- registry shares reads as the node that was asked for. `Joined`: a map that a builder finished gives, for each key
+-- that went in, its value, and nothing for any other key. `Next`: its stream gives every pair that went in, in order,
+-- and no other. The modules between them are the steps of those proofs.
 
 pub mod Opening
 pub mod Order
 pub mod Sharing
+pub mod Bytes
+pub mod Look
+pub mod Stable
+pub mod Pieces
+pub mod Written
+pub mod Many
+pub mod Compile
+pub mod Frames
+pub mod Popping
+pub mod Freezing
+pub mod Keys
+pub mod Suffix
+pub mod Shift
+pub mod Prefix
+pub mod Grow
+pub mod Insert
+pub mod Before
+pub mod Map
+pub mod Finish
+pub mod Joined
+pub mod Lex
+pub mod Deep
+pub mod Kept
+pub mod Root
+pub mod Least
+pub mod Divide
+pub mod Descend
+pub mod Seek
+pub mod Next

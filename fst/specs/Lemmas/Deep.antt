@@ -1,0 +1,322 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Live nodes: a node that reads transition by transition, with increasing inputs, that leads to a key, and whose
+-- transitions lead to live nodes. Every node that a transition of the builder points to is live.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Frame, Trans, compile, compile_from, frame, freeze_top, no_trans, node_bytes, row, same, tr
+from Rattle.fst.specs.Format use Header, decode, input, output, target
+from Rattle.fst.specs.Lemmas.Compile use Addr, Compiled, Ext, LastOk, compile-ok, get_or-set-either
+from Rattle.fst.specs.Lemmas.Frames use seg, seg-top
+from Rattle.fst.specs.Lemmas.Freezing use cf-ext, ext-length, pop1-ext, prep, prep-ok, tr-snoc
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases, node-rt
+from Rattle.fst.specs.Lemmas.Popping use Wf, pop1, pop1-ok, transok-mono
+from Rattle.fst.specs.Lemmas.Sharing use node_bytes_some
+from Rattle.fst.specs.Lemmas.Stable use decode-shape, decode-stable, edge-stable, input-stable, output-stable, shape,
+    target-stable
+from Rattle.fst.specs.Lemmas.Written use Full
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, get_or-drop, get_or-take, length, length-append, length-drop, length-take, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A node that leads to a key: it is final, or it has a transition.
+abbrev pub NonEmpty : Bool → List Trans → Type 0
+NonEmpty fin ts = (fin ≡ true) ⊎ (0 < length ts)
+
+-- The node at `a` is live, seen `n` levels down.
+abbrev pub LiveN : List ℕ → ℕ → ℕ → Type 0
+LiveN bs zero a = ⊥
+LiveN bs (suc n) a =
+  (a ≡ 0) ⊎ ((fin : Bool) × (fo : ℕ) × (ts : List Trans) × Full bs a fin fo ts × (16 ≤ a) × (a < length bs)
+    × TransOk a ts × NonEmpty fin ts × ((k : ℕ) → k < length ts → LiveN bs n (tr ts k).addr))
+
+abbrev pub Live : List ℕ → ℕ → Type 0
+Live bs a = LiveN bs (suc a) a
+
+pub full-stable : (bs m : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → 1 ≤ a → a < length bs
+  → Full bs a fin fo ts → Full (bs ++ m) a fin fo ts
+full-stable bs m a fin fo ts pos lt f =
+  let sh : shape bs a f.0 = decode-shape bs a f.0 f.1 in
+  let k3 : f.0.kind < 3 = let c : (f.0.kind < 3) ⊎ (f.0.kind ≡ 3) = omega sh.1 in
+    elim c [ inl l ↦ l | inr e ↦ absurd (omega ((sh.6 e).0, sh.0, pos)) ] in
+  ( f.0, decode-stable bs m a lt ∙ f.1, f.2, f.3, f.4
+  , (λ k l. let kn : k < f.0.ntrans = omega (l, f.4) in
+      let p = f.5 k l in
+      ( input-stable bs m a f.0 k sh k3 kn ∙ p.0, output-stable bs m a f.0 k sh k3 kn ∙ p.1
+      , target-stable bs m a f.0 k sh k3 kn ∙ p.2 ))
+  , λ b lb. edge-stable bs m a f.0 b sh lb ∙ f.6 b lb )
+
+pub live-stable : (bs m : List ℕ) (n a : ℕ) → LiveN bs n a → LiveN (bs ++ m) n a
+live-stable bs m zero a l = l
+live-stable bs m (suc n) a l =
+  elim l [
+    inl z ↦ inl z
+  | inr p ↦ inr ( p.0, p.1, p.2, full-stable bs m a p.0 p.1 p.2 (omega p.4) p.5 p.3, p.4
+                , omega (p.5, length-append bs m), p.6, p.7, λ k lk. live-stable bs m n (tr p.2 k).addr (p.8 k lk) ) ]
+
+pub live-mono : (bs : List ℕ) (n d a : ℕ) → LiveN bs n a → LiveN bs (n + d) a
+live-mono bs zero d a l = absurd l
+live-mono bs (suc n) d a l =
+  let e : suc n + d ≡ suc (n + d) = omega in
+  subst (λ x. LiveN bs x a) (sym e)
+    (elim l [ inl z ↦ inl z | inr p ↦ inr (p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, λ k lk. live-mono bs n d (tr p.2 k).addr (p.8 k lk)) ])
+
+pub live-zero : (bs : List ℕ) → Live bs 0
+live-zero bs = inl refl
+
+pub live-at : (bs : List ℕ) (n a : ℕ) → a < n → Live bs a → LiveN bs n a
+live-at bs n a lt l = let e : suc a + (n - suc a) ≡ n = omega lt in subst (λ x. LiveN bs x a) e (live-mono bs (suc a) (n - suc a) a l)
+
+-- A node written with live transitions is live.
+pub live-node : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → Full bs a fin fo ts → 16 ≤ a
+  → a < length bs → TransOk a ts → NonEmpty fin ts → ((k : ℕ) → k < length ts → Live bs (tr ts k).addr) → Live bs a
+live-node bs a fin fo ts f l16 la tok ne kids =
+  inr (fin, fo, ts, f, l16, la, tok, ne, λ k lk.
+    elim (tok.2 k lk) [
+      inl z ↦ let e : suc (a - 1) ≡ a = omega l16 in subst (LiveN bs a) (sym z) (subst (λ x. LiveN bs x 0) e (inl refl))
+    | inr p ↦ live-at bs a (tr ts k).addr p.1 (kids k lk) ])
+
+-- ---- In the builder
+
+abbrev pub RegLive : Builder → Type 0
+RegLive st = (i : ℕ) → (get_or st.registry i 0 ≡ 1) ⊎ Live st.bytes (get_or st.registry i 0)
+
+abbrev pub TransLive : List ℕ → List Trans → Type 0
+TransLive bs ts = (k : ℕ) → k < length ts → Live bs (tr ts k).addr
+
+abbrev pub Deep : Builder → Type 0
+Deep st = RegLive st × TransLive st.bytes st.trans
+
+pub live-ext : (s1 s2 : Builder) (a : ℕ) → Ext s1 s2 → Live s1.bytes a → Live s2.bytes a
+live-ext s1 s2 a e l = subst (λ b. Live b a) (sym e.1) (live-stable s1.bytes e.0 (suc a) a l)
+
+pub translive-ext : (s1 s2 : Builder) (ts : List Trans) → Ext s1 s2 → TransLive s1.bytes ts → TransLive s2.bytes ts
+translive-ext s1 s2 ts e t k lk = live-ext s1 s2 (tr ts k).addr e (t k lk)
+
+-- What `compile` gives is live, and so is what its registry holds.
+pub compile-live : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans) → LastOk st
+  → 16 ≤ length st.bytes → length st.bytes < 2 ^ 64 → TransOk (length st.bytes) ts → fo < 2 ^ 64 → (fin ≡ false → fo ≡ 0)
+  → RegLive st → NonEmpty fin ts → TransLive st.bytes ts
+  → RegLive (compile st fin fo ts).0 × Live (compile st fin fo ts).0.bytes (compile st fin fo ts).1
+compile-live st fin fo ts lst big small tok fos nf reg ne kids =
+  let r : ℕ = row fin fo ts in
+  let c0 : ℕ = get_or st.registry (2 * r) 0 in
+  let c1 : ℕ = get_or st.registry (2 * r + 1) 0 in
+  let G : Builder × ℕ → Type 0 = λ q. RegLive q.0 × Live q.0.bytes q.1 in
+  bool_cases (fin && eqb (length ts) 0 && eqb fo 0)
+    (λ z. let e : compile st fin fo ts ≡ (st, 0) = grind_qf (z) in subst G (sym e) (reg, live-zero st.bytes))
+    (λ z. bool_cases (not (eqb c0 1) && same st.bytes c0 fin fo ts)
+      (λ t0.
+        let e : compile st fin fo ts ≡ (st, c0) = grind_qf (z, t0) in
+        let n1 : eqb c0 1 ≡ false = grind_qf (t0) in
+        let g : Live st.bytes c0 = elim (reg (2 * r)) [ inl one ↦ let tt1 : eqb c0 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+        subst G (sym e) (reg, g))
+      (λ t0. bool_cases (not (eqb c1 1) && same st.bytes c1 fin fo ts)
+        (λ t1.
+          let st2 : Builder = record st { registry = set (set st.registry (2 * r) c1) (2 * r + 1) c0 } in
+          let e : compile st fin fo ts ≡ (st2, c1) = grind_qf (z, t0, t1) in
+          let n1 : eqb c1 1 ≡ false = grind_qf (t1) in
+          let g : Live st.bytes c1 = elim (reg (2 * r + 1)) [ inl one ↦ let tt1 : eqb c1 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+          let reg2 : RegLive st2 = λ i.
+            elim (get_or-set-either (set st.registry (2 * r) c1) (2 * r + 1) c0 i) [
+              inl q ↦ subst (λ v. (v ≡ 1) ⊎ Live st.bytes v) (sym q) (reg (2 * r))
+            | inr q ↦ elim (get_or-set-either st.registry (2 * r) c1 i) [
+                inl q2 ↦ subst (λ v. (v ≡ 1) ⊎ Live st.bytes v) (sym (q ∙ q2)) (reg (2 * r + 1))
+              | inr q2 ↦ subst (λ v. (v ≡ 1) ⊎ Live st.bytes v) (sym (q ∙ q2)) (reg i) ] ] in
+          subst G (sym e) (reg2, g))
+        (λ t1.
+          let nb : List ℕ = node_bytes st.last_addr (length st.bytes) fin fo ts in
+          let B : List ℕ = st.bytes ++ nb in
+          let a : ℕ = length B - 1 in
+          let st2 : Builder = record st {
+            bytes = B; last_addr = a; registry = set (set st.registry (2 * r + 1) c0) (2 * r) a } in
+          let e : compile st fin fo ts ≡ (st2, a) = grind_qf (z, t0, t1) in
+          let F : Full B a fin fo ts = node-rt st.bytes st.last_addr fin fo ts big small lst tok fos nf in
+          let LB : length B ≡ length st.bytes + length nb = length-append st.bytes nb in
+          let n1 : 1 ≤ length nb = node_bytes_some st.last_addr (length st.bytes) fin fo ts in
+          let la : Live B a =
+            live-node B a fin fo ts F (omega (LB, n1, big)) (omega (LB, n1)) (transok-mono (length st.bytes) a ts (omega (LB, n1)) tok) ne
+              (λ k lk. live-stable st.bytes nb (suc (tr ts k).addr) (tr ts k).addr (kids k lk)) in
+          let keep : (v : ℕ) → (v ≡ 1) ⊎ Live st.bytes v → (v ≡ 1) ⊎ Live B v = λ v w.
+            elim w [ inl one ↦ inl one | inr gg ↦ inr (live-stable st.bytes nb (suc v) v gg) ] in
+          let reg2 : RegLive st2 = λ i.
+            elim (get_or-set-either (set st.registry (2 * r + 1) c0) (2 * r) a i) [
+              inl q ↦ inr (subst (Live B) (sym q) la)
+            | inr q ↦
+                elim (get_or-set-either st.registry (2 * r + 1) c0 i) [
+                  inl q2 ↦ subst (λ v. (v ≡ 1) ⊎ Live B v) (sym (q ∙ q2)) (keep c0 (reg (2 * r)))
+                | inr q2 ↦ subst (λ v. (v ≡ 1) ⊎ Live B v) (sym (q ∙ q2)) (keep (get_or st.registry i 0) (reg i)) ] ] in
+          subst G (sym e) (reg2, la))))
+
+-- ---- Writing the frames
+
+pub pop1-deep : (st1 : Builder) → Wf st1 → 2 ≤ length st1.frames → length st1.bytes < 2 ^ 64 → Deep st1
+  → NonEmpty (frame st1 (length st1.frames - 1)).final (drop (frame st1 (length st1.frames - 1)).start st1.trans)
+  → Deep (pop1 st1).0 × Live (pop1 st1).0.bytes (pop1 st1).1
+pop1-deep st1 wf l2 small D ne =
+  let L : ℕ = length st1.frames in
+  let i : ℕ = L - 1 in
+  let f : Frame = frame st1 i in
+  let S : List Trans = drop f.start st1.trans in
+  let stA : Builder = record st1 { frames = take i st1.frames } in
+  let r : Builder × ℕ = compile stA f.final f.final_out S in
+  let sti = wf.1 i (omega l2) in
+  let segi : seg st1 i ≡ S = seg-top st1 (omega l2) (omega (sti.0, sti.1)) in
+  let tok : TransOk (length st1.bytes) S = subst (TransOk (length st1.bytes)) segi (wf.2 i (omega l2)) in
+  let fv = wf.4 i (omega l2) in
+  let C : Compiled stA f.final f.final_out S r = compile-ok stA f.final f.final_out S wf.6 wf.7 wf.8 small tok fv.0 fv.1 in
+  let kids : TransLive st1.bytes S = λ k lk.
+    let e : tr S k ≡ tr st1.trans (f.start + k) = get_or-drop f.start st1.trans k no_trans in
+    subst (λ t. Live st1.bytes t.addr) (sym e) (D.1 (f.start + k) (omega (lk, length-drop f.start st1.trans))) in
+  let K = compile-live stA f.final f.final_out S wf.7 wf.8 small tok fv.0 fv.1 D.0 ne kids in
+  let tl : TransLive r.0.bytes (take f.start r.0.trans) = λ k lk.
+    let lk2 : k < f.start = omega (lk, length-take f.start r.0.trans) in
+    let e : tr (take f.start r.0.trans) k ≡ tr st1.trans k = get_or-take f.start r.0.trans k no_trans lk2 ∙ ap (λ ts. tr ts k) C.6 in
+    subst (λ t. Live r.0.bytes t.addr) (sym e)
+      (live-ext stA r.0 (tr st1.trans k).addr C.0 (D.1 k (omega (ap length (sym C.6), lk, length-take f.start r.0.trans)))) in
+  ((K.0, tl), K.1)
+
+pub freeze-deep : (st : Builder) (a : ℕ) → Deep st → ((frame st (length st.frames - 1)).has_last ≡ true → Live st.bytes a)
+  → Deep (freeze_top st a)
+freeze-deep st a D la =
+  let i : ℕ = length st.frames - 1 in
+  let f : Frame = frame st i in
+  bool_cases f.has_last
+    (λ h.
+      let t : Trans = record { inp = f.last_inp; out = f.last_out; addr = a } in
+      let e : freeze_top st a ≡ record st { trans = st.trans ++ (t ∷ []); frames = set st.frames i (record f { has_last = false }) } = rw h refl in
+      subst Deep (sym e)
+        (D.0, λ k lk. elim (tr-snoc st.trans t k (omega (lk, length-append st.trans (t ∷ [])))) [
+           inl p ↦ subst (λ x. Live st.bytes x.addr) (sym p.1) (D.1 k p.0)
+         | inr p ↦ subst (λ x. Live st.bytes x.addr) (sym p.1) (la h) ]))
+    (λ h. let e : freeze_top st a ≡ st = rw h refl in subst Deep (sym e) D)
+
+pub cf-deep : (fuel : ℕ) (st : Builder) (i a : ℕ) → Wf st → i < length st.frames → length st.frames ≤ i + 1 + fuel
+  → ((frame st (length st.frames - 1)).has_last ≡ true → Addr st.bytes a)
+  → ((frame st (length st.frames - 1)).has_last ≡ false → a ≡ 1)
+  → length (compile_from fuel st i a).bytes < 2 ^ 64 → Deep st
+  → ((frame st (length st.frames - 1)).has_last ≡ true → Live st.bytes a)
+  → ((frame st (length st.frames - 1)).has_last ≡ false → i + 1 < length st.frames → (frame st (length st.frames - 1)).final ≡ true)
+  → Deep (compile_from fuel st i a)
+unfolding compile_from
+cf-deep zero st i a wf li lf yh nh small D la tf = freeze-deep st a D la
+cf-deep (suc fuel) st i a wf li lf yh nh small D la tf =
+  bool_cases (ltb (i + 1) (length st.frames))
+    (λ e.
+      let L : ℕ = length st.frames in
+      let lt : i + 1 < L = grind (e) in
+      let st1 : Builder = prep st a in
+      let P = prep-ok st a a wf yh nh in
+      let r0 : Builder = (pop1 st1).0 in
+      let r1 : ℕ = (pop1 st1).1 in
+      let ceq : compile_from (suc fuel) st i a ≡ compile_from fuel r0 i r1 = rw e refl in
+      let R : Builder = compile_from fuel r0 i r1 in
+      let small2 : length R.bytes < 2 ^ 64 = subst (λ s. length s.bytes < 2 ^ 64) ceq small in
+      let small1 : length st1.bytes < 2 ^ 64 =
+        omega (ext-length r0 R (cf-ext fuel r0 i r1), ext-length st1 r0 (pop1-ext st1), small2) in
+      let l2 : 2 ≤ length st1.frames = omega (P.1, lt) in
+      let top1 : (frame st1 (length st1.frames - 1)).has_last ≡ false =
+        subst (λ n. (frame st1 (n - 1)).has_last ≡ false) (sym P.1) P.2 in
+      let Q = pop1-ok st1 a P.0 l2 top1 small1 in
+      let D1 : Deep st1 = subst Deep (sym P.14) (freeze-deep st a D la) in
+      let ti : length st1.frames - 1 ≡ L - 1 = ap (λ n. n - 1) P.1 in
+      let ne : NonEmpty (frame st1 (length st1.frames - 1)).final (drop (frame st1 (length st1.frames - 1)).start st1.trans) =
+        subst (λ n. NonEmpty (frame st1 n).final (drop (frame st1 n).start st1.trans)) (sym ti)
+          (bool_cases (frame st (L - 1)).has_last
+            (λ h.
+              let f : Frame = frame st (L - 1) in
+              let t : Trans = record { inp = f.last_inp; out = f.last_out; addr = a } in
+              let et : (freeze_top st a).trans ≡ st.trans ++ (t ∷ []) = rw h refl in
+              let s0 = wf.1 (L - 1) (omega lt) in
+              let tr1 : st1.trans ≡ st.trans ++ (t ∷ []) = ap (λ s. s.trans) P.14 ∙ et in
+              let ln : 0 < length (drop (frame st1 (L - 1)).start st1.trans) =
+                omega (length-drop (frame st1 (L - 1)).start st1.trans, ap length tr1, length-append st.trans (t ∷ []),
+                       s0.0, s0.1, P.5) in
+              inr ln)
+            (λ h. inl (P.6 ∙ tf h lt))) in
+      let Q2 = pop1-deep st1 P.0 l2 small1 D1 ne in
+      let tix : length r0.frames - 1 ≡ L - 2 = omega (Q.3, P.1, lt) in
+      let hl0 : (frame r0 (length r0.frames - 1)).has_last ≡ true =
+        ap (λ x. (frame r0 x).has_last) tix ∙ ap (λ fr. fr.has_last) (Q.4 (L - 2) (omega (Q.3, P.1, lt)))
+          ∙ ap (λ fr. fr.has_last) (P.3 (L - 2) (omega lt)) ∙ wf.5 (L - 2) (omega lt) in
+      let IH : Deep R =
+        cf-deep fuel r0 i r1 Q.0 (omega (Q.3, P.1, lt)) (omega (lf, Q.3, P.1)) (λ h. Q.2)
+          (λ hf. absurd (cc (sym hl0 ∙ hf))) small2 Q2.0 (λ h. Q2.1) (λ hf. absurd (cc (sym hl0 ∙ hf))) in
+      subst Deep (sym ceq) IH)
+    (λ e.
+      let ceq : compile_from (suc fuel) st i a ≡ freeze_top st a = rw e refl in
+      subst Deep (sym ceq) (freeze-deep st a D la))
+
+-- ---- The root
+
+pub live-down : (bs : List ℕ) (n a : ℕ) → LiveN bs n a → Live bs a
+live-down bs zero a l = absurd l
+live-down bs (suc n) a l =
+  elim l [
+    inl z ↦ inl z
+  | inr p ↦ inr (p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7, λ k lk.
+      let t : ℕ = (tr p.2 k).addr in
+      let lt : t < a = elim (p.6.2 k lk) [ inl z ↦ omega (z, p.4) | inr q ↦ q.1 ] in
+      live-at bs a t lt (live-down bs n t (p.8 k lk))) ]
+
+-- The root may lead to no key; its transitions lead to live nodes.
+abbrev pub Top : List ℕ → ℕ → Type 0
+Top bs a =
+  (a ≡ 0) ⊎ ((fin : Bool) × (fo : ℕ) × (ts : List Trans) × Full bs a fin fo ts × (16 ≤ a) × (a < length bs)
+    × TransOk a ts × TransLive bs ts)
+
+pub live-top : (bs : List ℕ) (a : ℕ) → Live bs a → Top bs a
+live-top bs a l =
+  elim l [
+    inl z ↦ inl z
+  | inr p ↦ inr (p.0, p.1, p.2, p.3, p.4, p.5, p.6, λ k lk. live-down bs a (tr p.2 k).addr (p.8 k lk)) ]
+
+pub top-stable : (bs m : List ℕ) (a : ℕ) → Top bs a → Top (bs ++ m) a
+top-stable bs m a t =
+  elim t [
+    inl z ↦ inl z
+  | inr p ↦ inr ( p.0, p.1, p.2, full-stable bs m a p.0 p.1 p.2 (omega p.4) p.5 p.3, p.4
+                , omega (p.5, length-append bs m), p.6
+                , λ k lk. live-stable bs m (suc (tr p.2 k).addr) (tr p.2 k).addr (p.7 k lk) ) ]
+
+pub compile-top : (st : Builder) (fin : Bool) (fo : ℕ) (ts : List Trans) → LastOk st
+  → 16 ≤ length st.bytes → length st.bytes < 2 ^ 64 → TransOk (length st.bytes) ts → fo < 2 ^ 64 → (fin ≡ false → fo ≡ 0)
+  → RegLive st → TransLive st.bytes ts → Top (compile st fin fo ts).0.bytes (compile st fin fo ts).1
+compile-top st fin fo ts lst big small tok fos nf reg kids =
+  let r : ℕ = row fin fo ts in
+  let c0 : ℕ = get_or st.registry (2 * r) 0 in
+  let c1 : ℕ = get_or st.registry (2 * r + 1) 0 in
+  let G : Builder × ℕ → Type 0 = λ q. Top q.0.bytes q.1 in
+  bool_cases (fin && eqb (length ts) 0 && eqb fo 0)
+    (λ z. let e : compile st fin fo ts ≡ (st, 0) = grind_qf (z) in subst G (sym e) (inl refl))
+    (λ z. bool_cases (not (eqb c0 1) && same st.bytes c0 fin fo ts)
+      (λ t0.
+        let e : compile st fin fo ts ≡ (st, c0) = grind_qf (z, t0) in
+        let n1 : eqb c0 1 ≡ false = grind_qf (t0) in
+        let g : Live st.bytes c0 = elim (reg (2 * r)) [ inl one ↦ let tt1 : eqb c0 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+        subst G (sym e) (live-top st.bytes c0 g))
+      (λ t0. bool_cases (not (eqb c1 1) && same st.bytes c1 fin fo ts)
+        (λ t1.
+          let st2 : Builder = record st { registry = set (set st.registry (2 * r) c1) (2 * r + 1) c0 } in
+          let e : compile st fin fo ts ≡ (st2, c1) = grind_qf (z, t0, t1) in
+          let n1 : eqb c1 1 ≡ false = grind_qf (t1) in
+          let g : Live st.bytes c1 = elim (reg (2 * r + 1)) [ inl one ↦ let tt1 : eqb c1 1 ≡ true = grind (one) in absurd (cc (sym tt1 ∙ n1)) | inr gg ↦ gg ] in
+          subst G (sym e) (live-top st.bytes c1 g))
+        (λ t1.
+          let nb : List ℕ = node_bytes st.last_addr (length st.bytes) fin fo ts in
+          let B : List ℕ = st.bytes ++ nb in
+          let a : ℕ = length B - 1 in
+          let st2 : Builder = record st {
+            bytes = B; last_addr = a; registry = set (set st.registry (2 * r + 1) c0) (2 * r) a } in
+          let e : compile st fin fo ts ≡ (st2, a) = grind_qf (z, t0, t1) in
+          let F : Full B a fin fo ts = node-rt st.bytes st.last_addr fin fo ts big small lst tok fos nf in
+          let LB : length B ≡ length st.bytes + length nb = length-append st.bytes nb in
+          let n1 : 1 ≤ length nb = node_bytes_some st.last_addr (length st.bytes) fin fo ts in
+          subst G (sym e)
+            (inr ( fin, fo, ts, F, omega (LB, n1, big), omega (LB, n1), transok-mono (length st.bytes) a ts (omega (LB, n1)) tok
+                 , λ k lk. live-stable st.bytes nb (suc (tr ts k).addr) (tr ts k).addr (kids k lk) )))))

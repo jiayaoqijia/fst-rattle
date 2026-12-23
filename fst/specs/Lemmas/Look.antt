@@ -1,0 +1,66 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A lookup from a node, one byte of the key at a time: what a node with given transitions answers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Trans
+from Rattle.fst.specs.Format use Header, decode, find_input, output, target
+from Rattle.fst.specs.Reading use add64, walk
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The value of `key` from the node at `a`, with `acc` added so far.
+abbrev pub look : List ℕ → ℕ → ℕ → List ℕ → Option ℕ
+look bs a acc key = elim (decode bs a) [ none ↦ none | some h ↦ walk bs h acc key ]
+
+-- The output and the target of the transition for `b` from a node.
+abbrev pub edge : List ℕ → Header → ℕ → Option (ℕ × ℕ)
+edge bs h b =
+  elim (find_input bs h b) [
+    none ↦ none
+  | some i ↦ elim (target bs h i) [ none ↦ none | some a ↦ some (output bs h i, a) ] ]
+
+-- The first transition of a list with input `b`.
+abbrev pub find : List Trans → ℕ → Option Trans
+find [] b = none
+find (t ∷ ts) b = cond (eqb t.inp b) (some t) (find ts b)
+
+abbrev pub tedge : List Trans → ℕ → Option (ℕ × ℕ)
+tedge ts b = elim (find ts b) [ none ↦ none | some t ↦ some (t.out, t.addr) ]
+
+-- What a node with these transitions answers.
+abbrev pub follow : List ℕ → ℕ → List ℕ → Option (ℕ × ℕ) → Option ℕ
+follow bs acc key = elim [ none ↦ none | some p ↦ look bs p.1 (add64 acc p.0) key ]
+
+pub walk-cons : (bs : List ℕ) (h : Header) (acc b : ℕ) (key : List ℕ)
+  → walk bs h acc (b ∷ key) ≡ follow bs acc key (edge bs h b)
+unfolding walk
+walk-cons bs h acc b key = go (find_input bs h b) refl
+  where
+    go : (o : Option ℕ) → find_input bs h b ≡ o → walk bs h acc (b ∷ key) ≡ follow bs acc key (edge bs h b)
+    go none e = rw e refl
+    go (some i) e = go2 (target bs h i) refl
+      where
+        go2 : (t : Option ℕ) → target bs h i ≡ t → walk bs h acc (b ∷ key) ≡ follow bs acc key (edge bs h b)
+        go2 none e2 = rw (e, e2) refl
+        go2 (some a) e2 = rw (e, e2) refl
+
+-- A node at `a` with these transitions, read from the bytes.
+abbrev pub Node : List ℕ → ℕ → Bool → ℕ → List Trans → Type 0
+Node bs a fin fo ts =
+  (h : Header) × (decode bs a ≡ some h) × (h.final ≡ fin) × (h.final_out ≡ fo) ×
+  ((b : ℕ) → b < 256 → edge bs h b ≡ tedge ts b)
+
+pub node-nil : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) (acc : ℕ) → Node bs a fin fo ts
+  → look bs a acc [] ≡ cond fin (some (add64 acc fo)) none
+unfolding walk
+node-nil bs a fin fo ts acc n = rw (n.1, n.2, n.3) refl
+
+pub node-cons : (bs : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) (acc b : ℕ) (key : List ℕ)
+  → Node bs a fin fo ts → b < 256 → look bs a acc (b ∷ key) ≡ follow bs acc key (tedge ts b)
+node-cons bs a fin fo ts acc b key n lt = rw (n.1, walk-cons bs n.0 acc b key, n.4 b lt) refl

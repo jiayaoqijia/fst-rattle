@@ -1,0 +1,200 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each key that goes in keeps every node that a transition points to live, and the top frame final.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use
+    Builder, Frame, Trans, add_output_prefix, add_prefix_trans, add_suffix, common_prefix, compile_from, frame,
+    before, frame_end, insert, insert_output, new_builder, no_trans, prefix_goes, prefix_step, same_bytes, tr
+from Rattle.fst.specs.Lemmas.Before use after-of
+from Rattle.fst.specs.Lemmas.Deep use Deep, Live, RegLive, TransLive, cf-deep, live-zero
+from Rattle.fst.specs.Lemmas.Map use Inv, Pairs, ext-len, fill, fill-ext, get_or-past, ins-ok, length-zero, ok-inj
+from Rattle.fst.specs.Lemmas.Freezing use CfOut, cf-ok
+from Rattle.fst.specs.Lemmas.Grow use sfx-high
+from Rattle.fst.specs.Lemmas.Insert use After, Path, TopEmpty
+from Rattle.fst.specs.Lemmas.Popping use Wf
+from Rattle.fst.specs.Lemmas.Prefix use CpOut, Shape, TopNo, cp-ok
+from Rattle.fst.specs.Lemmas.Suffix use SfxFacts, SfxHyp, fin, mids-end, sfx, sfx-facts, sfx-is
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, get_or-eq_default, get_or-replicate, length-drop, length-replicate, get_or-set-ne, get_or-set_same, length, length-set, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.fst.types use DuplicateKey, Error, OutOfOrder
+from RattleGenerated.Prelude use Err, Ok, Result
+
+-- ---- Outputs move, addresses stay
+
+pub tr-set-addr : (ts : List Trans) (lo k : ℕ) (x : Trans) → x.addr ≡ (tr ts lo).addr → (tr (set ts lo x) k).addr ≡ (tr ts k).addr
+tr-set-addr ts lo k x ea =
+  let c : (k ≡ lo) ⊎ (k ≢ lo) = omega in
+  elim c [
+    inl q ↦
+      let c2 : (lo < length ts) ⊎ (length ts ≤ lo) = omega in
+      elim c2 [
+        inl lt ↦ ap (λ j. (tr (set ts lo x) j).addr) q ∙ ap (λ t. t.addr) (get_or-set_same ts lo x no_trans lt) ∙ ea
+                 ∙ ap (λ j. (tr ts j).addr) (sym q)
+      | inr ge ↦ ap (λ t. t.addr) (get_or-eq_default (set ts lo x) no_trans (omega (ge, q, length-set ts lo x))
+                   ∙ sym (get_or-eq_default ts no_trans (omega (ge, q)))) ]
+  | inr ne ↦ ap (λ t. t.addr) (get_or-set-ne ts lo k x no_trans (λ e. ne (sym e))) ]
+
+pub apt-addr : (ts : List Trans) (p lo d k : ℕ) → (tr (add_prefix_trans ts p lo d) k).addr ≡ (tr ts k).addr
+unfolding add_prefix_trans
+apt-addr ts p lo zero k = refl
+apt-addr ts p lo (suc d) k =
+  let x : Trans = record (tr ts lo) { out = add64 p (tr ts lo).out } in
+  apt-addr (set ts lo x) p (suc lo) d k ∙ tr-set-addr ts lo k x refl
+
+pub aop-addr : (st : Builder) (j p k : ℕ) → (tr (add_output_prefix st j p).trans k).addr ≡ (tr st.trans k).addr
+aop-addr st j p k =
+  bool_cases (ltb j (length st.frames))
+    (λ e. rw e (apt-addr st.trans p (frame st j).start (frame_end st j - (frame st j).start) k))
+    (λ e. rw e refl)
+
+pub ps-addr : (st : Builder) (i out k : ℕ) → (tr (prefix_step st i out).0.trans k).addr ≡ (tr st.trans k).addr
+ps-addr st i out k =
+  let f : Frame = frame st i in
+  let c : ℕ = min f.last_out out in
+  let st1 : Builder = record st { frames = set st.frames i (record f { last_out = c }) } in
+  bool_cases (eqb (f.last_out - c) 0) (λ e. rw e refl) (λ e. rw e (aop-addr st1 (i + 1) (f.last_out - c) k))
+
+pub cp-addr : (fuel : ℕ) (st : Builder) (key : List ℕ) (i out k : ℕ)
+  → (tr (common_prefix fuel st key i out).0.trans k).addr ≡ (tr st.trans k).addr
+unfolding common_prefix
+cp-addr zero st key i out k = refl
+cp-addr (suc fuel) st key i out k =
+  bool_cases (prefix_goes st key i)
+    (λ g. rw g (cp-addr fuel (prefix_step st i out).0 key (i + 1) (prefix_step st i out).1 k ∙ ps-addr st i out k))
+    (λ g. rw g refl)
+
+-- ---- One key in
+
+abbrev pub TopFinal : Builder → Type 0
+TopFinal st = 2 ≤ length st.frames → (frame st (length st.frames - 1)).final ≡ true
+
+pub io-deep : (st : Builder) (last0 key : List ℕ) (v : ℕ) → Wf st → TopNo st → TopEmpty st → Path st last0
+  → 0 < length key → After key last0 → length (insert_output st key v).bytes < 2 ^ 64 → Deep st → TopFinal st
+  → Deep (insert_output st key v) × TopFinal (insert_output st key v)
+io-deep st last0 key v wf tn te pa nz af small D tf =
+  let L : ℕ = length st.frames in
+  let r : Builder × ℕ × ℕ = common_prefix (length key) st key 0 v in
+  let C : CpOut st key 0 v 1 (length key) r = cp-ok (length key) st key 0 v 1 wf tn (omega pa.0) in
+  let i : ℕ = r.1 in
+  let SH : Shape st r.0 = C.1 in
+  let eqpath : (j : ℕ) → j < i → get_or key j 0 ≡ get_or last0 j 0 = λ j l.
+    sym (C.6 j (omega) l).1 ∙ pa.1 j (omega (l, C.4, pa.0)) in
+  let lk : i < length key =
+    let c : (i < length key) ⊎ (i ≡ length key) = omega C.5 in
+    elim c [ inl l ↦ l | inr q ↦ absurd (af.0 (omega (q, C.4, pa.0), λ j l. eqpath j (omega (l, q)))) ] in
+  let e0 : eqb (length key) 0 ≡ false = grind (nz) in
+  let e1 : eqb i (length key) ≡ false = grind (lk) in
+  let r0 : Builder = record r.0 { len = (r.0.len + 1) % 2 ^ 64 } in
+  let R1 : Builder = compile_from (length r0.frames) r0 i 1 in
+  let out : ℕ = r.2 in
+  let lr : i < length r0.frames = omega (C.4, SH.0) in
+  let E0 : insert_output st key v ≡ add_suffix R1 (drop i key) out = rw (e0, e1) refl in
+  let ab : (add_suffix R1 (drop i key) out).bytes ≡ R1.bytes =
+    bool_cases (eqb (length (drop i key)) 0) (λ e. rw e refl) (λ e. rw e refl) in
+  let small1 : length R1.bytes < 2 ^ 64 = subst (λ b. length b < 2 ^ 64) (ap (λ x. x.bytes) E0 ∙ ab) small in
+  let tn0 : TopNo r0 = ap (λ x. (frame r.0 (x - 1)).has_last) SH.0 ∙ (SH.1 (L - 1)).2 ∙ tn in
+  let by0 : r.0.bytes ≡ st.bytes = ap (λ x. x.bytes) C.2 in
+  let D0 : Deep r0 =
+    ( subst RegLive (sym C.2) D.0
+    , λ k lk2. subst (λ b. Live b (tr r.0.trans k).addr) (sym by0)
+        (subst (λ a. Live st.bytes a) (sym (cp-addr (length key) st key 0 v k)) (D.1 k (omega (lk2, SH.2))))) in
+  let tf0 : (frame r0 (length r0.frames - 1)).has_last ≡ false → i + 1 < length r0.frames → (frame r0 (length r0.frames - 1)).final ≡ true =
+    λ h l. ap (λ x. (frame r.0 (x - 1)).final) SH.0 ∙ (SH.1 (L - 1)).1 ∙ tf (omega (l, SH.0)) in
+  let DR : Deep R1 = cf-deep (length r0.frames) r0 i 1 C.0 lr (omega) (λ h. absurd (cc (sym h ∙ tn0))) (λ h. refl) small1 D0
+    (λ h. absurd (cc (sym h ∙ tn0))) tf0 in
+  let S : Builder = sfx R1 i key out in
+  let CF : CfOut r0 i 1 R1 = cf-ok (length r0.frames) r0 i 1 C.0 lr (omega) (λ h. absurd (cc (sym h ∙ tn0))) (λ h. refl) small1 in
+  let F : SfxFacts R1 i key out = sfx-facts R1 i key out CF.2 lk in
+  let E : insert_output st key v ≡ S = E0 ∙ sfx-is R1 i key out CF.2 lk in
+  let L2 : length S.frames ≡ length key + 1 = F.3 in
+  let rest : List ℕ = drop (i + 1) key in
+  let lrest : length rest ≡ length key - (i + 1) = length-drop (i + 1) key in
+  let ti : length S.frames - 1 ≡ i + 1 + length rest = omega (L2, lrest, lk) in
+  let fS : frame S (length S.frames - 1) ≡ fin (length R1.trans) =
+    ap (frame S) ti ∙ F.8 (length rest) ∙ mids-end (length R1.trans) rest in
+  let tfS : TopFinal S = λ l. ap (λ f. f.final) fS in
+  let ez : eqb (length (drop i key)) 0 ≡ false = grind (lk, length-drop i key) in
+  let DA : Deep (add_suffix R1 (drop i key) out) = rw ez DR in
+  let DS : Deep S = subst Deep (sym E0 ∙ E) DA in
+  subst (λ x. Deep x × TopFinal x) (sym E) (DS, tfS)
+
+-- ---- Every key in
+
+pub new-deep : Deep new_builder × TopFinal new_builder
+new-deep =
+  let st : Builder = new_builder in
+  ( ( (λ i. let c : (i < 20000) ⊎ (20000 ≤ i) = omega in
+        elim c [ inl l ↦ inl (get_or-replicate 1 0 {i = i} 20000 l)
+               | inr g ↦ let e : get_or st.registry i 0 ≡ 0 = get_or-past st.registry i 0 (omega (g, length-replicate {A = ℕ} 20000 1)) in
+                   inr (subst (Live st.bytes) (sym e) (live-zero st.bytes)) ])
+    , λ k l. absurd (omega l) )
+  , λ l. absurd (omega l) )
+
+pub ins-deep : (st st2 : Builder) (ps : List (List ℕ × ℕ)) (key : List ℕ) (v : ℕ) → Inv st ps → Deep st → TopFinal st
+  → insert st key v ≡ Ok st2 → length st2.bytes < 2 ^ 64 → Deep st2 × TopFinal st2
+ins-deep st st2 ps key v I D tf e small =
+  let G : Builder → Type 0 = λ x. Deep x × TopFinal x in
+  bool_cases st.has_last
+    (λ h. bool_cases (same_bytes key st.last)
+      (λ s. let e2 : insert st key v ≡ Err (DuplicateKey key) = rw (h, s) refl in absurd (cc (sym e2 ∙ e)))
+      (λ s. bool_cases (before key st.last)
+        (λ b. let e2 : insert st key v ≡ Err (OutOfOrder st.last key) = rw (h, s, b) refl in absurd (cc (sym e2 ∙ e)))
+        (λ b.
+          let X : Builder = insert_output (record st { has_last = st.has_last; last = key }) key v in
+          let e2 : insert st key v ≡ Ok X = rw (h, s, b) refl in
+          let E : X ≡ st2 = ok-inj _ _ (sym e2 ∙ e) in
+          let af : After key st.last = after-of key st.last s b in
+          let c : (length key ≡ 0) ⊎ (0 < length key) = omega in
+          elim c [
+            inl q ↦ absurd (af.0 (omega q, λ j l. absurd (omega (l, q))))
+          | inr nz ↦ subst G E
+              (io-deep (record st { has_last = st.has_last; last = key }) st.last key v I.0 I.1 I.2 I.3 nz af
+                 (subst (λ x. length x.bytes < 2 ^ 64) (sym E) small) D tf) ])))
+    (λ h.
+      let X : Builder = insert_output (record st { has_last = true; last = key }) key v in
+      let e2 : insert st key v ≡ Ok X = rw h refl in
+      let E : X ≡ st2 = ok-inj _ _ (sym e2 ∙ e) in
+      let lz : st.last ≡ [] = I.4 h in
+      let c : (length key ≡ 0) ⊎ (0 < length key) = omega in
+      elim c [
+        inl q ↦
+          let kz : key ≡ [] = length-zero key q in
+          let L1 : length st.frames ≡ 1 = I.3.0 ∙ ap (λ l. length l + 1) lz in
+          let f0 : Frame = record (frame st 0) { final = true; final_out = v } in
+          let Y : Builder = record st { has_last = true; last = []; len = 1; frames = set st.frames 0 f0 } in
+          let ey : insert_output (record st { has_last = true; last = [] }) [] v ≡ Y = refl in
+          let gy : G Y = (D, λ l. absurd (omega (l, length-set st.frames 0 f0, L1))) in
+          subst (λ k. insert_output (record st { has_last = true; last = k }) k v ≡ st2 → G st2) (sym kz)
+            (λ E2. subst G E2 (subst G (sym ey) gy)) E
+      | inr nz ↦
+          let af : After key st.last =
+            subst (After key) (sym lz) ((λ p. absurd (omega (p.0, nz))), (λ i same l1 l2. absurd (omega l2))) in
+          subst G E
+            (io-deep (record st { has_last = true; last = key }) st.last key v I.0 I.1 I.2 I.3 nz af
+               (subst (λ x. length x.bytes < 2 ^ 64) (sym E) small) D tf) ])
+
+pub fill-deep : (st b : Builder) (ps0 ps : List (List ℕ × ℕ)) → Inv st ps0 → Deep st → TopFinal st → fill st ps ≡ Ok b
+  → Pairs ps → length b.bytes < 2 ^ 64 → Deep b × TopFinal b
+unfolding fill
+fill-deep st b ps0 [] I D tf e P small = subst (λ x. Deep x × TopFinal x) (ok-inj st b e) (D, tf)
+fill-deep st b ps0 (p ∷ ps) I D tf e P small =
+  go (insert st p.0 p.1) refl (λ st2 I2 D2 e2. fill-deep st2 b (ps0 ++ (p ∷ [])) ps I2 D2.0 D2.1 e2 P.2 small)
+  where
+    go : (o : Result Builder Error) → insert st p.0 p.1 ≡ o
+      → ((st2 : Builder) → Inv st2 (ps0 ++ (p ∷ [])) → Deep st2 × TopFinal st2 → fill st2 ps ≡ Ok b → Deep b × TopFinal b)
+      → Deep b × TopFinal b
+    go (Ok st2) q rec =
+      let red : fill st (p ∷ ps) ≡ fill st2 ps = rw q refl in
+      let e2 : fill st2 ps ≡ Ok b = sym red ∙ e in
+      let sm2 : length st2.bytes < 2 ^ 64 = omega (ext-len st2 b (fill-ext st2 b ps e2), small) in
+      rec st2 (ins-ok st st2 ps0 p.0 p.1 I q P.0 P.1 sm2) (ins-deep st st2 ps0 p.0 p.1 I D tf q sm2) e2
+    go (Err x) q rec =
+      let red : fill st (p ∷ ps) ≡ Err x = rw q refl in absurd (cc (sym red ∙ e))

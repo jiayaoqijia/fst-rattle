@@ -1,0 +1,187 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Going down along a bound: each node on the way is the one that the bound's first bytes reach from the root.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Trans, no_trans, tr
+from Rattle.fst.specs.Format use Header, decode, find_input, input, output, target
+from Rattle.fst.specs.Lemmas.Deep use Live, Top, TransLive, live-top
+from Rattle.fst.specs.Lemmas.Grow use bytes-at
+from Rattle.fst.specs.Lemmas.Least use full-zero
+from Rattle.fst.specs.Lemmas.Look use Node, edge, find, look, node-cons, tedge
+from Rattle.fst.specs.Lemmas.Look use follow as lfollow
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Pieces use find-some
+from Rattle.fst.specs.Lemmas.Stable use Bytes, decode-shape
+from Rattle.fst.specs.Lemmas.Written use Full, full-node
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.specs.Streams use Edge, descend, follow, no_step
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, lengths, take, take-suc
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A node that reads transition by transition, whose transitions lead to live nodes.
+abbrev pub NodeOk : List ℕ → ℕ → Type 0
+NodeOk bs a = (fin : Bool) × (fo : ℕ) × (ts : List Trans) × Full bs a fin fo ts × TransOk a ts × TransLive bs ts
+
+pub top-nodeok : (bs : List ℕ) (a : ℕ) → Top bs a → NodeOk bs a
+top-nodeok bs a t =
+  elim t [
+    inl z ↦
+      let nil : List Trans = [] in
+      let tok : TransOk 0 nil = (((λ k q. absurd (omega q)), (λ j k q r. absurd (omega r))), (λ k q. absurd (omega q)), (λ k q. absurd (omega q))) in
+      subst (NodeOk bs) (sym z) (true, 0, nil, full-zero bs, tok, λ k q. absurd (omega q))
+  | inr p ↦ (p.0, p.1, p.2, p.3, p.6, p.7) ]
+
+pub live-nodeok : (bs : List ℕ) (a : ℕ) → Live bs a → NodeOk bs a
+live-nodeok bs a l = top-nodeok bs a (live-top bs a l)
+
+-- ---- One step down
+
+abbrev pub Inner : List ℕ → Header → ℕ → (Edge → List (ℕ × ℕ)) → List (ℕ × ℕ)
+Inner bs h b K = elim (find_input bs h b) [ none ↦ [] | some i ↦ elim (follow bs h i) [ none ↦ [] | some x ↦ K x ] ]
+
+pub inner-target : (bs : List ℕ) (a : ℕ) (N : NodeOk bs a) (h : Header) → decode bs a ≡ some h → (b : ℕ) → b < 256
+  → (K : Edge → List (ℕ × ℕ)) → (i : ℕ) → find_input bs h b ≡ some i → (o : Option ℕ) → target bs h i ≡ o
+  → ((o ≡ none) × (edge bs h b ≡ none) × (Inner bs h b K ≡ []))
+    ⊎ ((a2 : ℕ) × (o ≡ some a2) × (edge bs h b ≡ some (output bs h i, a2))
+        × ((h2 : Header) → decode bs a2 ≡ some h2 → (eqb a2 0 || ltb a2 h.addr) ≡ true
+           → Inner bs h b K ≡ K (record { out = output bs h i; addr = a2; node = h2 })))
+inner-target bs a N h e b lb K i fi none et = inl (refl, rw (fi, et) refl, rw (fi, et) refl)
+inner-target bs a N h e b lb K i fi (some a2) et =
+  inr (a2, refl, rw (fi, et) refl, λ h2 e2 ck. rw (fi, et, ck, e2) refl)
+
+pub inner-none : (bs : List ℕ) (a : ℕ) (N : NodeOk bs a) (h : Header) → decode bs a ≡ some h → (b : ℕ) → b < 256
+  → (K : Edge → List (ℕ × ℕ)) → find N.2 b ≡ none → Inner bs h b K ≡ []
+inner-none bs a N h e b lb K fn = go (find_input bs h b) refl
+  where
+    go : (o : Option ℕ) → find_input bs h b ≡ o → Inner bs h b K ≡ []
+    go none q = rw q refl
+    go (some i) q =
+      let hh : N.3.0 ≡ h = cc (sym N.3.1 ∙ e) in
+      let ed : edge bs h b ≡ none = subst (λ x. edge bs x b ≡ tedge N.2 b) hh (N.3.6 b lb) ∙ rw fn refl in
+      elim (inner-target bs a N h e b lb K i q (target bs h i) refl) [
+        inl p ↦ p.2
+      | inr p ↦ absurd (cc (sym ed ∙ p.2)) ]
+
+pub inner-some : (bs : List ℕ) (a : ℕ) (N : NodeOk bs a) (h : Header) → decode bs a ≡ some h → (b : ℕ) → b < 256
+  → (K : Edge → List (ℕ × ℕ)) → (u : Trans) → find N.2 b ≡ some u → (h2 : Header) → decode bs u.addr ≡ some h2
+  → Inner bs h b K ≡ K (record { out = u.out; addr = u.addr; node = h2 })
+inner-some bs a N h e b lb K u fu h2 e2 = go (find_input bs h b) refl
+  where
+    go : (o : Option ℕ) → find_input bs h b ≡ o → Inner bs h b K ≡ K (record { out = u.out; addr = u.addr; node = h2 })
+    go none q =
+      let hh : N.3.0 ≡ h = cc (sym N.3.1 ∙ e) in
+      let ed : edge bs h b ≡ some (u.out, u.addr) = subst (λ x. edge bs x b ≡ tedge N.2 b) hh (N.3.6 b lb) ∙ rw fu refl in
+      let ez : edge bs h b ≡ none = rw q refl in
+      absurd (cc (sym ez ∙ ed))
+    go (some i) q =
+      let hh : N.3.0 ≡ h = cc (sym N.3.1 ∙ e) in
+      let ed : edge bs h b ≡ some (u.out, u.addr) = subst (λ x. edge bs x b ≡ tedge N.2 b) hh (N.3.6 b lb) ∙ rw fu refl in
+      elim (inner-target bs a N h e b lb K i q (target bs h i) refl) [
+        inl p ↦ absurd (cc (sym p.1 ∙ ed))
+      | inr p ↦
+          let pq : ◌≡◌ {A = ℕ × ℕ} (output bs h i, p.0) (u.out, u.addr) = cc (sym p.2 ∙ ed) in
+          let ea : p.0 ≡ u.addr = ap (λ x. x.1) pq in
+          let eo : output bs h i ≡ u.out = ap (λ x. x.0) pq in
+          let F = find-some N.2 b u fu in
+          let ha : h.addr ≡ a = (decode-shape bs a h e).0 in
+          let ck : (eqb p.0 0 || ltb p.0 h.addr) ≡ true =
+            elim (N.4.2 F.0 F.1) [
+              inl z ↦ grind (z, ea, F.2)
+            | inr r ↦ grind (r.1, ea, F.2, ha) ] in
+          let e3 : decode bs p.0 ≡ some h2 = ap (decode bs) ea ∙ e2 in
+          p.3 h2 e3 ck ∙ ap (λ x. K (record { out = output bs h i; addr = x; node = h2 })) ea
+            ∙ ap (λ y. K (record { out = y; addr = u.addr; node = h2 })) eo ]
+
+-- ---- Down along the bound
+
+abbrev pub Reach : List ℕ → ℕ → List ℕ → ℕ → ℕ → Type 0
+Reach bs root p a acc = (s : List ℕ) → look bs root 0 (p ++ s) ≡ look bs a acc s
+
+abbrev pub DescOut : List ℕ → ℕ → List ℕ → ℕ → List (ℕ × ℕ) → Type 0
+DescOut bs root lo d st =
+  (D : ℕ) × (length st ≡ D + 1) × (d + D ≤ length lo)
+  × ((e : ℕ) → e ≤ D → NodeOk bs (get_or st e no_step).0 × Reach bs root (take (d + e) lo) (get_or st e no_step).0 (get_or st e no_step).1)
+  × (d + D < length lo → (s : List ℕ) (w : ℕ) → look bs (get_or st D no_step).0 (get_or st D no_step).1 (get_or lo (d + D) 0 ∷ s) ≡ some w → ⊥)
+
+pub desc-one : (bs : List ℕ) (root : ℕ) (lo : List ℕ) (d a acc : ℕ) (rest : List (ℕ × ℕ)) → NodeOk bs a → Reach bs root (take d lo) a acc
+  → (e : ℕ) → e ≤ 0 → NodeOk bs (get_or ((a, acc) ∷ rest) e no_step).0
+      × Reach bs root (take (d + e) lo) (get_or ((a, acc) ∷ rest) e no_step).0 (get_or ((a, acc) ∷ rest) e no_step).1
+desc-one bs root lo d a acc rest N R e le =
+  let z : e ≡ 0 = omega le in
+  let d0 : d ≡ d + e = omega z in
+  subst (λ x. NodeOk bs (get_or ((a, acc) ∷ rest) x no_step).0
+      × Reach bs root (take (d + x) lo) (get_or ((a, acc) ∷ rest) x no_step).0 (get_or ((a, acc) ∷ rest) x no_step).1) (sym z)
+    (N, subst (λ y. Reach bs root (take y lo) a acc) (d0 ∙ ap (λ x. d + x) z) R)
+
+pub desc-ok : (bs : List ℕ) (root : ℕ) (lo : List ℕ) → Bytes lo → (F d a acc : ℕ) (h : Header) → d + F ≡ length lo
+  → NodeOk bs a → decode bs a ≡ some h → Reach bs root (take d lo) a acc → DescOut bs root lo d (descend bs a h acc lo d F)
+unfolding descend
+desc-ok bs root lo bl zero d a acc h dF N e R =
+  (0, refl, omega dF, desc-one bs root lo d a acc [] N R, λ l. absurd (omega (l, dF)))
+desc-ok bs root lo bl (suc F) d a acc h dF N e R =
+  let lt : d < length lo = omega dF in
+  let b : ℕ = get_or lo d 0 in
+  let lb : b < 256 = bytes-at lo bl d in
+  let K : Edge → List (ℕ × ℕ) = λ x. descend bs x.addr x.node (add64 acc x.out) lo (suc d) F in
+  let c1 : ltb d (length lo) ≡ true = grind (lt) in
+  let ed : descend bs a h acc lo d (suc F) ≡ (a, acc) ∷ Inner bs h b K = rw c1 refl in
+  subst (DescOut bs root lo d) (sym ed)
+    (go (find N.2 b) refl (λ a2 acc2 h2 N2 e2 R2. desc-ok bs root lo bl F (suc d) a2 acc2 h2 (omega dF) N2 e2 R2))
+  where
+    go : (o : Option Trans) → find N.2 (get_or lo d 0) ≡ o
+      → ((a2 acc2 : ℕ) (h2 : Header) → NodeOk bs a2 → decode bs a2 ≡ some h2 → Reach bs root (take (suc d) lo) a2 acc2
+          → DescOut bs root lo (suc d) (descend bs a2 h2 acc2 lo (suc d) F))
+      → DescOut bs root lo d ((a, acc) ∷ Inner bs h (get_or lo d 0) (λ x. descend bs x.addr x.node (add64 acc x.out) lo (suc d) F))
+    go none fn rec =
+      let b : ℕ = get_or lo d 0 in
+      let lb : b < 256 = bytes-at lo bl d in
+      let K : Edge → List (ℕ × ℕ) = λ x. descend bs x.addr x.node (add64 acc x.out) lo (suc d) F in
+      let ei : Inner bs h b K ≡ [] = inner-none bs a N h e b lb K fn in
+      let Nd : Node bs a N.0 N.1 N.2 = full-node bs a N.0 N.1 N.2 N.3 in
+      subst (λ r. DescOut bs root lo d ((a, acc) ∷ r)) (sym ei)
+        ( 0, refl, omega dF, desc-one bs root lo d a acc [] N R
+        , λ l s w ew.
+            let z : d + 0 ≡ d = omega in
+            let ew2 : look bs a acc (b ∷ s) ≡ some w = ap (λ x. look bs a acc (get_or lo x 0 ∷ s)) (sym z) ∙ ew in
+            let ez : look bs a acc (b ∷ s) ≡ none = node-cons bs a N.0 N.1 N.2 acc b s Nd lb ∙ rw fn refl in
+            cc (sym ez ∙ ew2) )
+    go (some u) fu rec =
+      let b : ℕ = get_or lo d 0 in
+      let lb : b < 256 = bytes-at lo bl d in
+      let lt : d < length lo = omega dF in
+      let K : Edge → List (ℕ × ℕ) = λ x. descend bs x.addr x.node (add64 acc x.out) lo (suc d) F in
+      let FS = find-some N.2 b u fu in
+      let Lc : Live bs u.addr = subst (λ t. Live bs t.addr) FS.2 (N.5 FS.0 FS.1) in
+      let N2 : NodeOk bs u.addr = live-nodeok bs u.addr Lc in
+      let ei : Inner bs h b K ≡ K (record { out = u.out; addr = u.addr; node = N2.3.0 }) =
+        inner-some bs a N h e b lb K u fu N2.3.0 N2.3.1 in
+      let Nd : Node bs a N.0 N.1 N.2 = full-node bs a N.0 N.1 N.2 N.3 in
+      let acc2 : ℕ = add64 acc u.out in
+      let R2 : Reach bs root (take (suc d) lo) u.addr acc2 = λ s.
+        ap (λ p. look bs root 0 (p ++ s)) (take-suc lo d 0 lt) ∙ ap (look bs root 0) (append_assoc (take d lo) (b ∷ []) s)
+          ∙ R (b ∷ s) ∙ node-cons bs a N.0 N.1 N.2 acc b s Nd lb ∙ rw fu refl in
+      let IH : DescOut bs root lo (suc d) (descend bs u.addr N2.3.0 acc2 lo (suc d) F) = rec u.addr acc2 N2.3.0 N2 N2.3.1 R2 in
+      let st2 : List (ℕ × ℕ) = descend bs u.addr N2.3.0 acc2 lo (suc d) F in
+      subst (λ r. DescOut bs root lo d ((a, acc) ∷ r)) (sym ei)
+        ( suc IH.0, grind (lengths, IH.1), omega IH.2
+        , (λ e2 le. let c : (e2 ≡ 0) ⊎ (0 < e2) = omega in
+             elim c [
+               inl z ↦ desc-one bs root lo d a acc st2 N R e2 (omega z)
+             | inr p ↦
+                 let e3 : ℕ = e2 - 1 in
+                 let z2 : e2 ≡ suc e3 = omega p in
+                 let q = IH.3 e3 (omega (le, z2)) in
+                 let z3 : suc d + e3 ≡ d + e2 = omega z2 in
+                 subst (λ x. NodeOk bs (get_or ((a, acc) ∷ st2) x no_step).0
+                     × Reach bs root (take (d + x) lo) (get_or ((a, acc) ∷ st2) x no_step).0 (get_or ((a, acc) ∷ st2) x no_step).1) (sym z2)
+                   (q.0, subst (λ y. Reach bs root (take y lo) (get_or st2 e3 no_step).0 (get_or st2 e3 no_step).1) (z3 ∙ ap (λ x. d + x) z2) q.1) ])
+        , λ l s w ew.
+            let z4 : d + suc IH.0 ≡ suc d + IH.0 = omega in
+            IH.4 (omega l) s w (ap (λ x. look bs (get_or st2 IH.0 no_step).0 (get_or st2 IH.0 no_step).1 (get_or lo x 0 ∷ s)) (sym z4) ∙ ew) )
