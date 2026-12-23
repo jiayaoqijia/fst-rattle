@@ -1,0 +1,328 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `seek` gives the smallest key at or after its bound, and nothing only if there is none.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Trans, no_trans, tr
+from Rattle.fst.specs.Format use Header, decode, input, output, target
+from Rattle.fst.specs.Lemmas.Deep use Live, LiveN, Top
+from Rattle.fst.specs.Lemmas.Descend use DescOut, NodeOk, Reach, desc-ok, top-nodeok
+from Rattle.fst.specs.Lemmas.Divide use Div, bytes-app, bytes-take, div-deeper, div-lt, div-same, lt-div
+from Rattle.fst.specs.Lemmas.Least use Best, Smallest, best-ok, complete-ok, live-decode, look-hit, opt-some
+from Rattle.fst.specs.Lemmas.Lex use lt, lt-asym, lt-cons-less, lt-cons-same, lt-irrefl, lt-total
+from Rattle.fst.specs.Lemmas.Look use Node, find, look, node-cons, node-nil, tedge
+from Rattle.fst.specs.Lemmas.Look use follow as lfollow
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Lemmas.Pieces use find-hit, inc-unique
+from Rattle.fst.specs.Lemmas.Stable use Bytes, decode-shape
+from Rattle.fst.specs.Lemmas.Written use Full, full-node
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.specs.Streams use Edge, above, above_bound, back, best, bound_at, complete, descend, follow, no_step, seek, seek_from
+from native.Bool use eqb, leb, ltb
+from native.List use drop, drop-eq-get_or-cons, get_or, length, take, take-add, take-append-drop, take-length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bytes-suffix : (p x : List ℕ) → Bytes (p ++ x) → Bytes x
+bytes-suffix [] x b = b
+bytes-suffix (c ∷ p) x b = bytes-suffix p x b.1
+
+-- Following transition `k` of a node whose transitions lead to live nodes.
+pub follow-ok : (bs : List ℕ) (a : ℕ) (N : NodeOk bs a) (h : Header) → decode bs a ≡ some h → (k : ℕ)
+  → k < length N.2 → (h2 : Header) → decode bs (tr N.2 k).addr ≡ some h2
+  → follow bs h k ≡ some (record { out = (tr N.2 k).out; addr = (tr N.2 k).addr; node = h2 })
+follow-ok bs a N h e k lk h2 e2 =
+  let ts : List Trans = N.2 in
+  let hh : N.3.0 ≡ h = cc (sym N.3.1 ∙ e) in
+  let p = subst (λ x. (input bs x k ≡ (tr ts k).inp) × (output bs x k ≡ (tr ts k).out) × (target bs x k ≡ some (tr ts k).addr))
+    hh (N.3.5 k lk) in
+  let ha : h.addr ≡ a = (decode-shape bs a h e).0 in
+  let ck : (eqb (tr ts k).addr 0 || ltb (tr ts k).addr h.addr) ≡ true =
+    elim (N.4.2 k lk) [ inl z ↦ grind (z) | inr q ↦ grind (q.1, ha) ] in
+  rw (p.2, ck, e2, p.1) refl
+
+pub live-below : (bs : List ℕ) (a : ℕ) → Live bs a → a < length bs + 1
+live-below bs a l = elim l [ inl z ↦ omega z | inr p ↦ omega p.5 ]
+
+-- ---- Back up
+
+abbrev pub Key : List ℕ → ℕ → List ℕ → ℕ → Type 0
+Key bs root k w = Bytes k × (look bs root 0 k ≡ some w)
+
+-- A key that leaves the bound before depth `n`.
+abbrev pub Cand : List ℕ → ℕ → List ℕ → ℕ → List ℕ → Type 0
+Cand bs root lo n k = (w : ℕ) × Key bs root k w × (j c : ℕ) × (t : List ℕ) × Div lo k j c t × (j < n)
+
+abbrev pub BackOut : List ℕ → ℕ → List ℕ → List (ℕ × ℕ) → ℕ → Type 0
+BackOut bs root lo st n =
+  ((r : List ℕ × ℕ) → back bs lo st n ≡ some r
+     → Key bs root r.0 r.1 × (lt lo r.0 ≡ true) × ((k : List ℕ) → Cand bs root lo n k → lt k r.0 ≡ false))
+  × (back bs lo st n ≡ none → (k : List ℕ) → Cand bs root lo n k → ⊥)
+
+-- A key that leaves the bound at depth `d` goes along a transition above the bound there.
+pub at-depth : (bs : List ℕ) (root : ℕ) (lo : List ℕ) (d : ℕ) (E : ℕ × ℕ) (N : NodeOk bs E.0)
+  → Reach bs root (take d lo) E.0 E.1 → (h : Header) → decode bs E.0 ≡ some h
+  → (k : List ℕ) (w c : ℕ) (t : List ℕ) → Key bs root k w → Div lo k d c t
+  → (k2 : ℕ) × (k2 < h.ntrans) × (input bs h k2 ≡ c) × (above_bound (bound_at lo d) (input bs h k2) ≡ true)
+    × (look bs (tr N.2 k2).addr (add64 E.1 (tr N.2 k2).out) t ≡ some w) × (Bytes t)
+at-depth bs root lo d E N R h e k w c t K D =
+  let ts : List Trans = N.2 in
+  let hh : N.3.0 ≡ h = cc (sym N.3.1 ∙ e) in
+  let Nd : Node bs E.0 N.0 N.1 ts = full-node bs E.0 N.0 N.1 ts N.3 in
+  let bt : Bytes (c ∷ t) = bytes-suffix (take d lo) (c ∷ t) (subst Bytes D.0 K.0) in
+  let lk : look bs E.0 E.1 (c ∷ t) ≡ some w = sym (R (c ∷ t)) ∙ ap (look bs root 0) (sym D.0) ∙ K.1 in
+  let H = look-hit bs E.1 ts c t w (sym (node-cons bs E.0 N.0 N.1 ts E.1 c t Nd bt.0) ∙ lk) in
+  let hn : h.ntrans ≡ length ts = ap (λ x. x.ntrans) (sym hh) ∙ N.3.4 in
+  let ix : input bs h H.0 ≡ c =
+    (subst (λ x. (input bs x H.0 ≡ (tr ts H.0).inp) × (output bs x H.0 ≡ (tr ts H.0).out) × (target bs x H.0 ≡ some (tr ts H.0).addr))
+      hh (N.3.5 H.0 H.1)).0 ∙ H.2 in
+  let ab : above_bound (bound_at lo d) c ≡ true =
+    elim D.2 [
+      inl p ↦ let q : not (eqb d (length lo)) ≡ true = grind (p.0) in rw q (grind (p.1))
+    | inr p ↦ let q : not (eqb d (length lo)) ≡ false = grind (p) in rw q refl ] in
+  (H.0, omega (H.1, hn), ix, ap (above_bound (bound_at lo d)) ix ∙ ab, H.3, bt.1)
+
+pub opt-cases : (o : Option ℕ) → (o ≡ none) ⊎ ((i : ℕ) × (o ≡ some i))
+opt-cases none = inl refl
+opt-cases (some i) = inr (i, refl)
+
+pub back-step : (bs : List ℕ) (root : ℕ) (lo : List ℕ) → Bytes lo → (st : List (ℕ × ℕ)) → (DO : DescOut bs root lo 0 st)
+  → (d : ℕ) → d ≤ DO.0 → BackOut bs root lo st d → BackOut bs root lo st (suc d)
+unfolding back
+back-step bs root lo bl st DO d le IH =
+  let E : ℕ × ℕ = get_or st d no_step in
+  let Q = DO.3 d le in
+  let N : NodeOk bs E.0 = Q.0 in
+  let z0 : 0 + d ≡ d = omega in
+  let R : Reach bs root (take d lo) E.0 E.1 = subst (λ y. Reach bs root (take y lo) E.0 E.1) z0 Q.1 in
+  let ts : List Trans = N.2 in
+  let h : Header = N.3.0 in
+  let ed : decode bs E.0 ≡ some h = N.3.1 in
+  let hn : h.ntrans ≡ length ts = N.3.4 in
+  let bnd : Option ℕ = bound_at lo d in
+  let B : Best bs h bnd h.ntrans = best-ok bs h bnd h.ntrans in
+  let Gb : Option ℕ → Option (List ℕ × ℕ) = λ o.
+    elim o [ none ↦ back bs lo st d
+           | some i ↦ elim (follow bs h i) [ none ↦ none | some x ↦ complete bs x.node (add64 E.1 x.out) (take d lo ++ (input bs h i ∷ [])) (length bs + 1) ] ] in
+  let eb : back bs lo st (suc d) ≡ Gb (best bs h bnd h.ntrans) = rw ed refl in
+  let dd : d ≤ length lo = omega (le, DO.2) in
+  elim (opt-cases (best bs h bnd h.ntrans)) [
+    inl en ↦
+      let eb1 : back bs lo st (suc d) ≡ back bs lo st d = eb ∙ ap Gb en in
+      let to-d : (k : List ℕ) → Cand bs root lo (suc d) k → Cand bs root lo d k = λ k C.
+        let cs : (C.2 < d) ⊎ (C.2 ≡ d) = omega C.6 in
+        elim cs [
+          inl l ↦ (C.0, C.1, C.2, C.3, C.4, C.5, l)
+        | inr z ↦
+            let Dk : Div lo k d C.3 C.4 = subst (λ j. Div lo k j C.3 C.4) z C.5 in
+            let A = at-depth bs root lo d E N R h ed k C.0 C.3 C.4 C.1 Dk in
+            let f = B.1 en A.0 A.1 in absurd (cc (sym f ∙ A.3)) ] in
+      ( (λ r er. let q = IH.0 r (sym eb1 ∙ er) in (q.0, q.1, λ k C. q.2 k (to-d k C)))
+      , λ en2 k C. IH.1 (sym eb1 ∙ en2) k (to-d k C) )
+  | inr p ↦
+      let i : ℕ = p.0 in
+      let eo : best bs h bnd h.ntrans ≡ some i = p.1 in
+      let q = B.0 i eo in
+      let lix : i < length ts = omega (q.0, hn) in
+      let tj : Trans = tr ts i in
+      let c : ℕ = tj.inp in
+      let ix : input bs h i ≡ c = (N.3.5 i lix).0 in
+      let c256 : c < 256 = N.4.0.0 i lix in
+      let Lc : Live bs tj.addr = N.5 i lix in
+      let D2 = live-decode bs (suc tj.addr) tj.addr Lc in
+      let fl : follow bs h i ≡ some (record { out = tj.out; addr = tj.addr; node = D2.0 }) = follow-ok bs E.0 N h ed i lix D2.0 D2.1 in
+      let acc2 : ℕ = add64 E.1 tj.out in
+      let CO = complete-ok bs (suc tj.addr) tj.addr Lc D2.0 D2.1 acc2 (take d lo ++ (c ∷ [])) (length bs + 1) (live-below bs tj.addr Lc) in
+      let s : List ℕ = CO.0 in
+      let v : ℕ = CO.1 in
+      let rk : List ℕ = take d lo ++ (c ∷ s) in
+      let fam : Option Edge → Option (List ℕ × ℕ) = λ o.
+        elim o [ none ↦ none | some x ↦ complete bs x.node (add64 E.1 x.out) (take d lo ++ (input bs h i ∷ [])) (length bs + 1) ] in
+      let eg : Gb (some i) ≡ fam (follow bs h i) = refl in
+      let eb2 : back bs lo st (suc d) ≡ some (rk, v) =
+        eb ∙ ap Gb eo ∙ eg ∙ ap fam fl ∙ ap (λ x. complete bs D2.0 acc2 (take d lo ++ (x ∷ [])) (length bs + 1)) ix ∙ CO.2
+          ∙ ap (λ x. some (x, v)) (append_assoc (take d lo) (c ∷ []) s) in
+      let Nd : Node bs E.0 N.0 N.1 ts = full-node bs E.0 N.0 N.1 ts N.3 in
+      let te : tedge ts c ≡ some (tj.out, tj.addr) = rw (find-hit ts i N.4.0 lix) refl in
+      let K : Key bs root rk v =
+        ( bytes-app (take d lo) (c ∷ s) (bytes-take d lo bl) (c256, CO.3.1)
+        , R (c ∷ s) ∙ node-cons bs E.0 N.0 N.1 ts E.1 c s Nd c256 ∙ rw te CO.3.0 ) in
+      let abv : above_bound bnd c ≡ true = sym (ap (above_bound bnd) ix) ∙ q.1 in
+      let Dr : Div lo rk d c s =
+        ( refl, dd
+        , let cs : (d < length lo) ⊎ (d ≡ length lo) = omega dd in
+          elim cs [
+            inl l ↦ let nq : not (eqb d (length lo)) ≡ true = grind (l) in
+              let ab2 : ltb (get_or lo d 0) c ≡ true = sym (rw nq refl) ∙ abv in
+              inl (l, grind (ab2))
+          | inr z ↦ inr z ] ) in
+      let ltr : lt lo rk ≡ true = div-lt lo rk d c s Dr in
+      let mn : (k : List ℕ) → Cand bs root lo (suc d) k → lt k rk ≡ false = λ k C.
+        let cs : (C.2 < d) ⊎ (C.2 ≡ d) = omega C.6 in
+        elim cs [
+          inl l ↦ lt-asym rk k (div-deeper lo rk k d C.2 c C.3 s C.4 Dr C.5 l)
+        | inr z ↦
+            let Dk : Div lo k d C.3 C.4 = subst (λ j. Div lo k j C.3 C.4) z C.5 in
+            let A = at-depth bs root lo d E N R h ed k C.0 C.3 C.4 C.1 Dk in
+            let ge : c ≤ C.3 = omega (q.2 A.0 A.1 A.3, ix, A.2) in
+            let ds : lt k rk ≡ lt (C.3 ∷ C.4) (c ∷ s) = div-same lo k rk d C.3 c C.4 s Dk Dr in
+            let cs2 : (c < C.3) ⊎ (c ≡ C.3) = omega ge in
+            elim cs2 [
+              inl lc ↦ ds ∙ lt-asym (c ∷ s) (C.3 ∷ C.4) (lt-cons-less c C.3 s C.4 lc)
+            | inr ec ↦
+                let la : A.0 < length ts = omega (A.1, hn) in
+                let ia : input bs h A.0 ≡ (tr ts A.0).inp = (N.3.5 A.0 la).0 in
+                let ik : i ≡ A.0 = inc-unique ts i A.0 N.4.0 lix la (ec ∙ sym A.2 ∙ ia) in
+                let e6 : look bs tj.addr acc2 C.4 ≡ some C.0 =
+                  subst (λ x. look bs (tr ts x).addr (add64 E.1 (tr ts x).out) C.4 ≡ some C.0) (sym ik) A.4 in
+                let m2 : lt C.4 s ≡ false = CO.3.2 C.4 C.0 A.5 e6 in
+                ds ∙ subst (λ x. lt (x ∷ C.4) (c ∷ s) ≡ false) ec (lt-cons-same c C.4 s ∙ m2) ] ] in
+      ( (λ r er.
+          let rr : ◌≡◌ {A = List ℕ × ℕ} (rk, v) r = cc (sym eb2 ∙ er) in
+          subst (λ x. Key bs root x.0 x.1 × (lt lo x.0 ≡ true) × ((k : List ℕ) → Cand bs root lo (suc d) k → lt k x.0 ≡ false)) rr
+            (K, ltr, mn))
+      , λ en. absurd (cc (sym eb2 ∙ en)) ) ]
+
+pub back-ok : (bs : List ℕ) (root : ℕ) (lo : List ℕ) → Bytes lo → (st : List (ℕ × ℕ)) → (DO : DescOut bs root lo 0 st)
+  → (n : ℕ) → n ≤ DO.0 + 1 → BackOut bs root lo st n
+unfolding back
+back-ok bs root lo bl st DO zero le = ((λ r e. absurd (cc e)), λ e k C. absurd (omega C.6))
+back-ok bs root lo bl st DO (suc d) le = back-step bs root lo bl st DO d (omega le) (back-ok bs root lo bl st DO d (omega le))
+
+-- ---- Seek
+
+abbrev pub Above : List ℕ → Bool → List ℕ → Bool
+Above lo incl k = cond incl (not (lt k lo)) (lt lo k)
+
+abbrev pub SeekOut : List ℕ → ℕ → List ℕ → Bool → Type 0
+SeekOut bs root lo incl =
+  ((r : List ℕ × ℕ) → seek bs root lo incl ≡ some r
+     → Key bs root r.0 r.1 × (Above lo incl r.0 ≡ true)
+       × ((k : List ℕ) (w : ℕ) → Key bs root k w → Above lo incl k ≡ true → lt k r.0 ≡ false))
+  × (seek bs root lo incl ≡ none → (k : List ℕ) (w : ℕ) → Key bs root k w → Above lo incl k ≡ true → ⊥)
+
+pub above-cases : (lo : List ℕ) (incl : Bool) (k : List ℕ) → Above lo incl k ≡ true
+  → (lt lo k ≡ true) ⊎ ((incl ≡ true) × (k ≡ lo))
+above-cases lo incl k e =
+  bool_cases incl
+    (λ i. let e1 : not (lt k lo) ≡ true = sym (rw i refl) ∙ e in
+      let n1 : lt k lo ≡ false = grind (e1) in
+      elim (lt-total k lo) [
+        inl p ↦ absurd (cc (sym n1 ∙ p))
+      | inr q ↦ elim q [ inl p ↦ inl p | inr z ↦ inr (i, z) ] ])
+    (λ i. inl (sym (rw i refl) ∙ e))
+
+pub above-of : (lo : List ℕ) (incl : Bool) (k : List ℕ) → lt lo k ≡ true → Above lo incl k ≡ true
+above-of lo incl k p =
+  bool_cases incl (λ i. rw (i, lt-asym lo k p) refl) (λ i. rw i p)
+
+pub take-split : (lo : List ℕ) (D j : ℕ) → D < j → j ≤ length lo
+  → take j lo ≡ take D lo ++ (get_or lo D 0 ∷ take (j - D - 1) (drop (suc D) lo))
+take-split lo D j l1 l2 =
+  let n : ℕ = j - D - 1 in
+  let e0 : j ≡ D + suc n = omega l1 in
+  ap (λ x. take x lo) e0 ∙ take-add D (suc n) lo
+    ∙ ap (λ r. take D lo ++ take (suc n) r) (drop-eq-get_or-cons lo D 0 (omega (l1, l2)))
+
+pub not-true : (b : Bool) → not b ≡ true → b ≡ false
+not-true true e = absurd (cc e)
+not-true false e = refl
+
+pub seek-ok : (bs : List ℕ) (root : ℕ) (lo : List ℕ) (incl : Bool) → Top bs root → Bytes lo → SeekOut bs root lo incl
+seek-ok bs root lo incl T bl =
+  let N0 : NodeOk bs root = top-nodeok bs root T in
+  let h0 : Header = N0.3.0 in
+  let e0 : decode bs root ≡ some h0 = N0.3.1 in
+  let R0 : Reach bs root (take 0 lo) root 0 = λ s. refl in
+  let st : List (ℕ × ℕ) = descend bs root h0 0 lo 0 (length lo) in
+  let DO : DescOut bs root lo 0 st = desc-ok bs root lo bl (length lo) 0 root 0 h0 (omega) N0 e0 R0 in
+  let D : ℕ = DO.0 in
+  let ls : length st - 1 ≡ D = omega DO.1 in
+  let E : ℕ × ℕ = get_or st D no_step in
+  let QD = DO.3 D (omega) in
+  let ND : NodeOk bs E.0 = QD.0 in
+  let zD : 0 + D ≡ D = omega in
+  let RD : Reach bs root (take D lo) E.0 E.1 = subst (λ y. Reach bs root (take y lo) E.0 E.1) zD QD.1 in
+  let BK : BackOut bs root lo st (length st) = back-ok bs root lo bl st DO (length st) (omega DO.1) in
+  let cand : (k : List ℕ) (w : ℕ) → Key bs root k w → lt lo k ≡ true → Cand bs root lo (length st) k = λ k w K l.
+    let P = lt-div lo k l in
+    let cj : (P.0 < length st) ⊎ (D < P.0) = omega DO.1 in
+    elim cj [
+      inl lj ↦ (w, K, P.0, P.1, P.2, P.3, lj)
+    | inr gt ↦
+        let tsp = take-split lo D P.0 gt P.3.1 in
+        let M : List ℕ = take (P.0 - D - 1) (drop (suc D) lo) in
+        let X : List ℕ = M ++ (P.1 ∷ P.2) in
+        let ek : k ≡ take D lo ++ (get_or lo D 0 ∷ X) =
+          P.3.0 ∙ ap (λ x. x ++ (P.1 ∷ P.2)) tsp ∙ append_assoc (take D lo) (get_or lo D 0 ∷ M) (P.1 ∷ P.2) in
+        let lk : look bs E.0 E.1 (get_or lo D 0 ∷ X) ≡ some w = sym (RD (get_or lo D 0 ∷ X)) ∙ ap (look bs root 0) (sym ek) ∙ K.1 in
+        absurd (DO.4 (omega (gt, P.3.1)) X w (ap (λ x. look bs E.0 E.1 (get_or lo x 0 ∷ X)) zD ∙ lk)) ] in
+  let lo-key : (w : ℕ) → Key bs root lo w → D ≡ length lo = λ w K.
+    let c : (D ≡ length lo) ⊎ (D < length lo) = omega DO.2 in
+    elim c [
+      inl z ↦ z
+    | inr l ↦
+        let Y : List ℕ = drop (suc D) lo in
+        let el : lo ≡ take D lo ++ (get_or lo D 0 ∷ Y) =
+          sym (take-append-drop D lo) ∙ ap (λ r. take D lo ++ r) (drop-eq-get_or-cons lo D 0 l) in
+        let lk : look bs E.0 E.1 (get_or lo D 0 ∷ Y) ≡ some w = sym (RD (get_or lo D 0 ∷ Y)) ∙ ap (look bs root 0) (sym el) ∙ K.1 in
+        absurd (DO.4 (omega l) Y w (ap (λ x. look bs E.0 E.1 (get_or lo x 0 ∷ Y)) zD ∙ lk)) ] in
+  let lo-look : D ≡ length lo → look bs root 0 lo ≡ look bs E.0 E.1 [] = λ z.
+    let et : take D lo ++ [] ≡ lo = append-nil (take D lo) ∙ ap (λ x. take x lo) z ∙ take-length lo in
+    ap (look bs root 0) (sym et) ∙ RD [] in
+  let from-back : seek bs root lo incl ≡ back bs lo st (length st) → ((w : ℕ) → incl ≡ true → Key bs root lo w → ⊥)
+      → SeekOut bs root lo incl = λ eq nolo.
+    ( (λ r er.
+        let q = BK.0 r (sym eq ∙ er) in
+        ( q.0, above-of lo incl r.0 q.1
+        , λ k w K A. elim (above-cases lo incl k A) [
+            inl l ↦ q.2 k (cand k w K l)
+          | inr p ↦ absurd (nolo w p.0 (subst (λ x. Key bs root x w) p.1 K)) ] ))
+    , λ en k w K A. elim (above-cases lo incl k A) [
+        inl l ↦ BK.1 (sym eq ∙ en) k (cand k w K l)
+      | inr p ↦ nolo w p.0 (subst (λ x. Key bs root x w) p.1 K) ] ) in
+  let Fx : ℕ → Option (List ℕ × ℕ) = λ x.
+    cond (eqb x (length lo) && incl)
+      (elim (decode bs (get_or st x no_step).0) [
+         none ↦ none
+       | some h ↦ cond h.final (some (lo, add64 (get_or st x no_step).1 h.final_out)) (back bs lo st (length st)) ])
+      (back bs lo st (length st)) in
+  let es : seek bs root lo incl ≡ Fx D = rw e0 refl ∙ ap Fx ls in
+  let hD : Header = ND.3.0 in
+  let eD : decode bs E.0 ≡ some hD = ND.3.1 in
+  let Nd : Node bs E.0 ND.0 ND.1 ND.2 = full-node bs E.0 ND.0 ND.1 ND.2 ND.3 in
+  let nil0 : look bs E.0 E.1 [] ≡ cond ND.0 (some (add64 E.1 ND.1)) none = node-nil bs E.0 ND.0 ND.1 ND.2 E.1 Nd in
+  bool_cases (eqb D (length lo) && incl)
+    (λ ct.
+      let z : D ≡ length lo = grind (ct) in
+      let it : incl ≡ true = grind (ct) in
+      let ef : Fx D ≡ cond hD.final (some (lo, add64 E.1 hD.final_out)) (back bs lo st (length st)) = rw (ct, eD) refl in
+      bool_cases hD.final
+        (λ hf.
+          let es2 : seek bs root lo incl ≡ some (lo, add64 E.1 hD.final_out) = es ∙ ef ∙ rw hf refl in
+          let fin1 : ND.0 ≡ true = sym ND.3.2 ∙ hf in
+          let lk : look bs root 0 lo ≡ some (add64 E.1 hD.final_out) =
+            lo-look z ∙ nil0 ∙ ap (λ b. cond b (some (add64 E.1 ND.1)) none) fin1 ∙ ap (λ y. some (add64 E.1 y)) (sym ND.3.3) in
+          let ab : Above lo incl lo ≡ true = rw (it, lt-irrefl lo) refl in
+          ( (λ r er.
+              let rr : ◌≡◌ {A = List ℕ × ℕ} (lo, add64 E.1 hD.final_out) r = cc (sym es2 ∙ er) in
+              subst (λ x. Key bs root x.0 x.1 × (Above lo incl x.0 ≡ true)
+                  × ((k : List ℕ) (w : ℕ) → Key bs root k w → Above lo incl k ≡ true → lt k x.0 ≡ false)) rr
+                ((bl, lk), ab, λ k w K A. not-true (lt k lo) (sym (rw it refl) ∙ A)))
+          , λ en. absurd (cc (sym es2 ∙ en)) ))
+        (λ hf.
+          let es2 : seek bs root lo incl ≡ back bs lo st (length st) = es ∙ ef ∙ rw hf refl in
+          let fin0 : ND.0 ≡ false = sym ND.3.2 ∙ hf in
+          from-back es2 (λ w i K.
+            let n0 : look bs root 0 lo ≡ none = lo-look z ∙ nil0 ∙ ap (λ b. cond b (some (add64 E.1 ND.1)) none) fin0 in
+            cc (sym n0 ∙ K.1))))
+    (λ cf.
+      let es2 : seek bs root lo incl ≡ back bs lo st (length st) = es ∙ rw cf refl in
+      from-back es2 (λ w i K.
+        let z : D ≡ length lo = lo-key w K in
+        let t : (eqb D (length lo) && incl) ≡ true = grind (z, i) in
+        cc (sym cf ∙ t)))

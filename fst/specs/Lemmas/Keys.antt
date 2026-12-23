@@ -1,0 +1,81 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys and the pairs that went in: the value of a key is that of the last pair with that key.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, frame
+from Rattle.fst.specs.Lemmas.Frames use fl, seg
+from Rattle.fst.specs.Lemmas.Look use follow, look, tedge
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, ltb
+from native.List use length
+from native.Nat use add-mod-mod, mod-mod
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Whether two keys are the same.
+unfoldable pub eqk : List ℕ → List ℕ → Bool
+eqk [] [] = true
+eqk [] (b ∷ ys) = false
+eqk (a ∷ xs) [] = false
+eqk (a ∷ xs) (b ∷ ys) = eqb a b && eqk xs ys
+
+pub eqk-true : (xs ys : List ℕ) → eqk xs ys ≡ true → xs ≡ ys
+unfolding eqk
+eqk-true [] [] e = refl
+eqk-true [] (b ∷ ys) e = absurd (cc e)
+eqk-true (a ∷ xs) [] e = absurd (cc e)
+eqk-true (a ∷ xs) (b ∷ ys) e =
+  let ab : a ≡ b = grind (e) in
+  let r : eqk xs ys ≡ true = grind (e) in
+  rw (ab, eqk-true xs ys r) refl
+
+pub eqk-refl : (xs : List ℕ) → eqk xs xs ≡ true
+unfolding eqk
+eqk-refl [] = refl
+eqk-refl (a ∷ xs) = let e : eqb a a ≡ true = grind in rw (e, eqk-refl xs) refl
+
+unfoldable pub lk : List (List ℕ × ℕ) → List ℕ → Option ℕ → Option ℕ
+lk [] key d = d
+lk (p ∷ ps) key d = lk ps key (cond (eqk p.0 key) (some p.1) d)
+
+-- The value of the last pair whose key is `key`, if there is one.
+abbrev pub lookup : List (List ℕ × ℕ) → List ℕ → Option ℕ
+lookup ps key = lk ps key none
+
+pub lk-snoc : (ps : List (List ℕ × ℕ)) (k : List ℕ) (v : ℕ) (key : List ℕ) (d : Option ℕ)
+  → lk (ps ++ ((k, v) ∷ [])) key d ≡ cond (eqk k key) (some v) (lk ps key d)
+unfolding lk
+lk-snoc [] k v key d = refl
+lk-snoc (p ∷ ps) k v key d = lk-snoc ps k v key (cond (eqk p.0 key) (some p.1) d)
+
+pub lookup-snoc : (ps : List (List ℕ × ℕ)) (k : List ℕ) (v : ℕ) (key : List ℕ)
+  → lookup (ps ++ ((k, v) ∷ [])) key ≡ cond (eqk k key) (some v) (lookup ps key)
+lookup-snoc ps k v key = lk-snoc ps k v key none
+
+pub add64-add : (a x y : ℕ) → add64 (add64 a x) y ≡ add64 a (x + y)
+add64-add a x y =
+  let e1 : ((a + x) % 2 ^ 64 + y) % 2 ^ 64 ≡ (y + (a + x) % 2 ^ 64) % 2 ^ 64 = ap (λ z. z % 2 ^ 64) (omega) in
+  let e2 : (y + (a + x) % 2 ^ 64) % 2 ^ 64 ≡ (y + (a + x)) % 2 ^ 64 = add-mod-mod y (a + x) (2 ^ 64) in
+  let e3 : (y + (a + x)) % 2 ^ 64 ≡ (a + (x + y)) % 2 ^ 64 = ap (λ z. z % 2 ^ 64) (omega) in
+  e1 ∙ e2 ∙ e3
+
+pub add64-zero : (a : ℕ) → a < 2 ^ 64 → add64 0 a ≡ a
+add64-zero a lt = grind (lt)
+
+pub add64-lt : (a b : ℕ) → add64 a b < 2 ^ 64
+add64-lt a b = grind
+
+-- What the frames stand for does not see the builder's count of keys nor its last key.
+pub fl-rec : (st : Builder) (h : Bool) (l : List ℕ) (n p j acc : ℕ) (key : List ℕ)
+  → fl (record st { has_last = h; last = l; len = n }) p j acc key ≡ fl st p j acc key
+unfolding fl
+fl-rec st h l n p j acc [] = refl
+fl-rec st h l n p j acc (b ∷ key) =
+  ap (λ x. cond ((frame st j).has_last && eqb (frame st j).last_inp b)
+      (cond (ltb (j + 1) (length st.frames)) x (look st.bytes p (add64 acc (frame st j).last_out) key))
+      (follow st.bytes acc key (tedge (seg st j) b)))
+    (fl-rec st h l n p (j + 1) (add64 acc (frame st j).last_out) key)

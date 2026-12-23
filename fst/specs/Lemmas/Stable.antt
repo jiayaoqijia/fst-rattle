@@ -1,0 +1,247 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bytes written after a node don't change how it reads: a node that ends before the end of `bs` reads the same in
+-- `bs ++ m`, and so does every walk from it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Format use
+    Header, any_count, any_node, at, decode, find_input, fits, index_size, input, less, need, next_node, one_node,
+    output, scan, target, unpack
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-append, length, length-append
+from native.Nat use mul-le-mul_right, add-mul
+from Rattle.fst.specs.Lemmas.Look use Node, edge, follow, look, walk-cons
+from Rattle.fst.specs.Reading use add64, walk
+from Rattle.fst.specs.Building use Trans
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleGenerated.Prelude use ⊤
+
+pub at-stable : (bs m : List ℕ) (i : ℕ) → i < length bs → at (bs ++ m) i ≡ at bs i
+at-stable bs m i lt = get_or-append bs m 0 i lt
+
+pub unpack-stable : (bs m : List ℕ) (i n : ℕ) → i + n ≤ length bs → unpack (bs ++ m) i n ≡ unpack bs i n
+unfolding unpack
+unpack-stable bs m i zero le = refl
+unpack-stable bs m i (suc n) le =
+  rw (unpack-stable bs m i n (omega le), at-stable bs m (i + n) (omega le)) refl
+
+-- The bounds of a node that `decode` finds: those of `fits`, but for the number of transitions, which a byte
+-- greater than 255 could raise.
+abbrev pub shape : List ℕ → ℕ → Header → Type 0
+shape bs a h =
+  (h.addr ≡ a) × (h.kind ≤ 3) × (h.tsize ≤ 8) × (h.osize ≤ 8) × (h.skip ≤ 1) × (h.end ≤ h.addr) ×
+  (h.kind ≡ 3 → (h.addr ≡ 0) × (h.ntrans ≡ 0) × (h.osize ≡ 0)) ×
+  (h.kind < 3 → h.addr < length bs) ×
+  (h.kind < 2 → (h.ntrans ≡ 1) × (h.common < 64)) ×
+  (h.kind < 2 → h.common ≡ 0 → (h.skip ≡ 1) × (1 ≤ h.addr)) ×
+  (h.kind ≡ 0 → (h.skip + 1 ≤ h.addr) × (h.end ≡ h.addr - h.skip) × (h.osize ≡ 0) × (h.tsize ≡ 0)) ×
+  (h.kind ≡ 1 → (1 ≤ h.tsize) × (h.skip + 1 + h.tsize + h.osize ≤ h.addr) × (h.end ≡ h.addr - (h.skip + 1 + h.tsize + h.osize))) ×
+  (h.kind ≡ 2 → (h.skip + 1 ≤ h.addr) × (1 ≤ h.ntrans → 1 ≤ h.tsize) × (need h ≤ h.addr) × (h.end ≡ h.addr - need h))
+
+pub decode-shape : (bs : List ℕ) (a : ℕ) (h : Header) → decode bs a ≡ some h → shape bs a h
+unfolding decode
+decode-shape bs a h e = grind_qf (e)
+
+pub next-stable : (bs m : List ℕ) (a c : ℕ) → next_node (bs ++ m) a c ≡ next_node bs a c
+next-stable bs m a c = refl
+
+pub one-stable : (bs m : List ℕ) (a c : ℕ) → 1 ≤ a → a < length bs → one_node (bs ++ m) a c ≡ one_node bs a c
+one-stable bs m a c pos lt =
+  grind_qf (at-stable bs m (a - 1) (omega (lt)), at-stable bs m (a - 2) (omega (lt)))
+
+pub any-stable : (bs m : List ℕ) (a v : ℕ) → 1 ≤ a → a < length bs → any_node (bs ++ m) a v ≡ any_node bs a v
+any-stable bs m a v pos lt =
+  let U : (i n : ℕ) → i + n ≤ length bs → unpack (bs ++ m) i n ≡ unpack bs i n = unpack-stable bs m in
+  grind (at-stable bs m (a - 1) (omega (lt)), at-stable bs m (a - 2) (omega (lt)), U)
+
+pub decode-stable : (bs m : List ℕ) (a : ℕ) → a < length bs → decode (bs ++ m) a ≡ decode bs a
+unfolding decode
+decode-stable bs m a lt =
+  let A : at (bs ++ m) a ≡ at bs a = at-stable bs m a lt in
+  let L : length (bs ++ m) ≡ length bs + length m = length-append bs m in
+  let cases : (a ≡ 0) ⊎ (1 ≤ a) = omega in
+  elim cases [
+    inl z ↦ grind_qf (z)
+  | inr pos ↦
+      grind_qf (A, L, lt, one-stable bs m a (at bs a % 64) pos lt, any-stable bs m a (at bs a) pos lt) ]
+
+pub scan-stable : (bs m : List ℕ) (p n b : ℕ) → p + n ≤ length bs → scan (bs ++ m) p n b ≡ scan bs p n b
+unfolding scan
+scan-stable bs m p zero b le = refl
+scan-stable bs m p (suc n) b le =
+  rw (at-stable bs m p (omega le), scan-stable bs m (suc p) n b (omega le)) refl
+
+pub scan-lt : (bs : List ℕ) (p n b j : ℕ) → scan bs p n b ≡ some j → j < n
+unfolding scan
+scan-lt bs p zero b j e = absurd (cc e)
+scan-lt bs p (suc n) b j e = go (λ k eo. scan-lt bs (suc p) n b k eo) (eqb (at bs p) b) refl (scan bs (suc p) n b) refl
+  where
+    go : ((k : ℕ) → scan bs (suc p) n b ≡ some k → k < n) → (c : Bool) → eqb (at bs p) b ≡ c → (o : Option ℕ)
+      → scan bs (suc p) n b ≡ o → j < suc n
+    go ih true ec o eo =
+      let z0 : scan bs p (suc n) b ≡ some 0 = rw ec refl in
+      let z : some 0 ≡ some j = sym z0 ∙ e in let zj : 0 ≡ j = cc z in omega zj
+    go ih false ec none eo =
+      let z : scan bs p (suc n) b ≡ none = rw (ec, eo) refl in
+      let w : none ≡ some j = sym z ∙ e in absurd (cc w)
+    go ih false ec (some k) eo =
+      let z1 : scan bs p (suc n) b ≡ some (suc k) = rw (ec, eo) refl in
+      let z : some (suc k) ≡ some j = sym z1 ∙ e in
+      let zj : suc k ≡ j = cc z in
+      let lt : k < n = ih k eo in omega (zj, lt)
+
+pub input-stable : (bs m : List ℕ) (a : ℕ) (h : Header) (i : ℕ) → shape bs a h → h.kind < 3 → i < h.ntrans
+  → input (bs ++ m) h i ≡ input bs h i
+unfolding input
+input-stable bs m a h i sh k3 lt =
+  let lb : h.addr < length bs = sh.7 k3 in
+  grind_qf (at-stable bs m (h.addr - 1) (omega lb),
+    at-stable bs m (h.addr - h.skip - 1 - index_size h.ntrans - i - 1) (omega lb))
+
+pub output-stable : (bs m : List ℕ) (a : ℕ) (h : Header) (i : ℕ) → shape bs a h → h.kind < 3 → i < h.ntrans
+  → output (bs ++ m) h i ≡ output bs h i
+unfolding output
+output-stable bs m a h i sh k3 lt =
+  let lb : h.addr < length bs = sh.7 k3 in
+  let cases : (h.kind ≡ 0) ⊎ (h.kind ≡ 1) ⊎ (h.kind ≡ 2) = omega k3 in
+  elim cases [
+    inl k0 ↦ let z : h.osize ≡ 0 = (sh.10 k0).2 in grind_qf (z)
+  | inr (inl k1) ↦
+      let b1 = sh.11 k1 in
+      grind_qf (unpack-stable bs m h.end h.osize (omega (b1, lb)))
+  | inr (inr k2) ↦
+      let b2 = sh.12 k2 in
+      let mm : (i + 1) * h.osize ≤ h.ntrans * h.osize = mul-le-mul_right h.osize (omega lt) in
+      let ex : (i + 1) * h.osize ≡ i * h.osize + h.osize = add-mul i 1 h.osize ∙ ap (λ x. i * h.osize + x) (omega) in
+      grind_qf (unpack-stable bs m
+        (h.addr - h.skip - 1 - (index_size h.ntrans + h.ntrans + h.ntrans * h.tsize) - i * h.osize - h.osize) h.osize
+        (omega (b2.2, mm, ex, lb))) ]
+
+pub target-stable : (bs m : List ℕ) (a : ℕ) (h : Header) (i : ℕ) → shape bs a h → h.kind < 3 → i < h.ntrans
+  → target (bs ++ m) h i ≡ target bs h i
+unfolding target
+target-stable bs m a h i sh k3 lt =
+  let lb : h.addr < length bs = sh.7 k3 in
+  let cases : (h.kind ≡ 0) ⊎ (h.kind ≡ 1) ⊎ (h.kind ≡ 2) = omega k3 in
+  elim cases [
+    inl k0 ↦ grind_qf (k0)
+  | inr (inl k1) ↦
+      let b1 = sh.11 k1 in
+      grind_qf (unpack-stable bs m (h.end + h.osize) h.tsize (omega (b1, lb)))
+  | inr (inr k2) ↦
+      let b2 = sh.12 k2 in
+      let mm : (i + 1) * h.tsize ≤ h.ntrans * h.tsize = mul-le-mul_right h.tsize (omega lt) in
+      let ex : (i + 1) * h.tsize ≡ i * h.tsize + h.tsize = add-mul i 1 h.tsize ∙ ap (λ x. i * h.tsize + x) (omega) in
+      grind_qf (unpack-stable bs m (h.addr - h.skip - 1 - index_size h.ntrans - h.ntrans - i * h.tsize - h.tsize) h.tsize
+        (omega (b2.2, mm, ex, lb))) ]
+
+pub find_input-lt : (bs : List ℕ) (a : ℕ) (h : Header) (b i : ℕ) → shape bs a h → find_input bs h b ≡ some i
+  → (h.kind < 3) × (i < h.ntrans)
+unfolding find_input
+find_input-lt bs a h b i sh e = go (scan bs (h.addr - h.skip - 1 - h.ntrans) h.ntrans b) refl
+                                    (λ p eo. scan-lt bs (h.addr - h.skip - 1 - h.ntrans) h.ntrans b p eo)
+  where
+    go : (o : Option ℕ) → scan bs (h.addr - h.skip - 1 - h.ntrans) h.ntrans b ≡ o
+      → ((p : ℕ) → scan bs (h.addr - h.skip - 1 - h.ntrans) h.ntrans b ≡ some p → p < h.ntrans)
+      → (h.kind < 3) × (i < h.ntrans)
+    go none eo sl = grind_qf (e, eo, sh.1, sh.8)
+    go (some p) eo sl = let l : p < h.ntrans = sl p eo in grind_qf (e, eo, l, sh.1, sh.8)
+
+pub find_input-stable : (bs m : List ℕ) (a : ℕ) (h : Header) (b : ℕ) → shape bs a h → b < 256
+  → find_input (bs ++ m) h b ≡ find_input bs h b
+unfolding find_input
+find_input-stable bs m a h b sh lt =
+  let cases : (h.kind ≡ 3) ⊎ (h.kind < 2) ⊎ (h.kind ≡ 2) = omega sh.1 in
+  elim cases [
+    inl k3 ↦ grind_qf (k3)
+  | inr (inl k1) ↦
+      let n1 : h.ntrans ≡ 1 = (sh.8 k1).0 in
+      grind_qf (k1, input-stable bs m a h 0 sh (omega k1) (omega n1))
+  | inr (inr k2) ↦
+      let lb : h.addr < length bs = sh.7 (omega k2) in
+      let b2 = sh.12 k2 in
+      let big : (ltb 32 h.ntrans ≡ true) ⊎ (ltb 32 h.ntrans ≡ false) = go (ltb 32 h.ntrans) refl in
+      elim big [
+        inl yes32 ↦
+          let ix : index_size h.ntrans ≡ 256 = rw yes32 refl in
+          grind_qf (k2, yes32, at-stable bs m (h.addr - h.skip - 1 - 256 + b) (omega (b2.2, ix, lt, lb)))
+      | inr no32 ↦
+          let ix : index_size h.ntrans ≡ 0 = rw no32 refl in
+          grind_qf (k2, no32,
+            scan-stable bs m (h.addr - h.skip - 1 - h.ntrans) h.ntrans b (omega (b2.2, ix, lb))) ] ]
+  where
+    go : (c : Bool) → ltb 32 h.ntrans ≡ c → (ltb 32 h.ntrans ≡ true) ⊎ (ltb 32 h.ntrans ≡ false)
+    go true e = inl e
+    go false e = inr e
+
+pub target-le : (bs : List ℕ) (a : ℕ) (h : Header) (i a2 : ℕ) → shape bs a h → target bs h i ≡ some a2 → a2 ≤ h.addr
+unfolding target
+target-le bs a h i a2 sh e = grind_qf (e, sh.5)
+
+pub edge-stable : (bs m : List ℕ) (a : ℕ) (h : Header) (b : ℕ) → shape bs a h → b < 256
+  → edge (bs ++ m) h b ≡ edge bs h b
+edge-stable bs m a h b sh lt = go (find_input bs h b) refl
+  where
+    go : (o : Option ℕ) → find_input bs h b ≡ o → edge (bs ++ m) h b ≡ edge bs h b
+    go none e = rw (find_input-stable bs m a h b sh lt, e) refl
+    go (some i) e =
+      let l = find_input-lt bs a h b i sh e in
+      rw (find_input-stable bs m a h b sh lt, e, target-stable bs m a h i sh l.0 l.1,
+          output-stable bs m a h i sh l.0 l.1) refl
+
+-- Where an edge leads: to a node no higher than the one it leaves.
+pub edge-below : (bs : List ℕ) (a : ℕ) (h : Header) (b : ℕ) (p : ℕ × ℕ) → shape bs a h → edge bs h b ≡ some p
+  → (h.kind < 3) × (p.1 ≤ h.addr)
+edge-below bs a h b p sh e = go (find_input bs h b) refl
+  where
+    go : (o : Option ℕ) → find_input bs h b ≡ o → (h.kind < 3) × (p.1 ≤ h.addr)
+    go none eo = let w : none ≡ some p = sym (rw eo refl) ∙ e in absurd (cc w)
+    go (some i) eo = go2 (target bs h i) refl
+      where
+        go2 : (t : Option ℕ) → target bs h i ≡ t → (h.kind < 3) × (p.1 ≤ h.addr)
+        go2 none et = let w : none ≡ some p = sym (rw (eo, et) refl) ∙ e in absurd (cc w)
+        go2 (some a2) et =
+          let w : some (output bs h i, a2) ≡ some p = sym (rw (eo, et) refl) ∙ e in
+          let w2 : a2 ≡ p.1 = ap (λ q. elim q [ none ↦ 0 | some r ↦ r.1 ]) w in
+          ((find_input-lt bs a h b i sh eo).0, subst (λ x. x ≤ h.addr) w2 (target-le bs a h i a2 sh et))
+
+-- Keys of bytes.
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (b ∷ key) = (b < 256) × Bytes key
+
+pub look-stable : (bs m : List ℕ) (key : List ℕ) (a acc : ℕ) → a < length bs → Bytes key
+  → look (bs ++ m) a acc key ≡ look bs a acc key
+unfolding walk
+look-stable bs m [] a acc lt bk = rw (decode-stable bs m a lt) refl
+look-stable bs m (b ∷ key) a acc lt bk =
+  go (λ a2 acc2 l2. look-stable bs m key a2 acc2 l2 bk.1) (decode bs a) refl
+  where
+    go : ((a2 acc2 : ℕ) → a2 < length bs → look (bs ++ m) a2 acc2 key ≡ look bs a2 acc2 key)
+      → (o : Option Header) → decode bs a ≡ o → look (bs ++ m) a acc (b ∷ key) ≡ look bs a acc (b ∷ key)
+    go ih none e = rw (decode-stable bs m a lt, e) refl
+    go ih (some h) e =
+      let sh = decode-shape bs a h e in
+      let w : walk (bs ++ m) h acc (b ∷ key) ≡ walk bs h acc (b ∷ key) =
+        walk-cons (bs ++ m) h acc b key ∙ ap (follow (bs ++ m) acc key) (edge-stable bs m a h b sh bk.0)
+          ∙ go3 sh (edge bs h b) refl ∙ sym (walk-cons bs h acc b key) in
+      rw (decode-stable bs m a lt, e) w
+      where
+        go3 : shape bs a h → (q : Option (ℕ × ℕ)) → edge bs h b ≡ q
+          → follow (bs ++ m) acc key (edge bs h b) ≡ follow bs acc key (edge bs h b)
+        go3 sh none eq = rw eq refl
+        go3 sh (some p) eq =
+          let eb = edge-below bs a h b p sh eq in
+          let l2 : p.1 < length bs = omega (eb.1, sh.7 eb.0, sh.0) in
+          rw eq (ih p.1 (add64 acc p.0) l2)
+
+pub node-stable : (bs m : List ℕ) (a : ℕ) (fin : Bool) (fo : ℕ) (ts : List Trans) → a < length bs
+  → Node bs a fin fo ts → Node (bs ++ m) a fin fo ts
+node-stable bs m a fin fo ts lt n =
+  let sh = decode-shape bs a n.0 n.1 in
+  (n.0, decode-stable bs m a lt ∙ n.1, n.2, n.3, λ b lb. edge-stable bs m a n.0 b sh lb ∙ n.4 b lb)

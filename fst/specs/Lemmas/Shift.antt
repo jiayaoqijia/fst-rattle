@@ -1,0 +1,287 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Adding an output to every transition that leaves a frame, as the builder does when it moves an output down.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Frame, Trans, add_prefix_trans, empty_frame, frame, frame_end, no_trans, tr
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, seg
+from Rattle.fst.specs.Lemmas.Popping use starts-mono
+from Rattle.fst.specs.Lemmas.Keys use add64-add
+from Rattle.fst.specs.Lemmas.Look use find, follow, look, tedge
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, elements, get_or, get_or-drop, get_or-map_of_lt, get_or-set-ne, get_or-set_same, get_or-take, length, length-drop, length-set,
+    length-map, length-take, lengths, set, set_of_length-le, take
+from native.Nat use add-mod-mod
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub bump : ℕ → Trans → Trans
+bump p t = record t { out = add64 p t.out }
+
+pub add64-add2 : (a x y : ℕ) → add64 a (add64 x y) ≡ add64 a (x + y)
+add64-add2 a x y = add-mod-mod a (x + y) (2 ^ 64)
+
+-- Two lists of transitions are equal if they agree at every place.
+pub trans-ext : (xs ys : List Trans) → length xs ≡ length ys → ((k : ℕ) → k < length xs → tr xs k ≡ tr ys k) → xs ≡ ys
+trans-ext [] [] l e = refl
+trans-ext [] (y ∷ ys) l e = absurd (omega l)
+trans-ext (x ∷ xs) [] l e = absurd (omega l)
+trans-ext (x ∷ xs) (y ∷ ys) l e =
+  let h : x ≡ y = e 0 (omega) in
+  let t : xs ≡ ys = trans-ext xs ys (omega l) (λ k lk. e (suc k) (omega lk)) in
+  rw (h, t) refl
+
+pub apt-length : (ts : List Trans) (p lo n : ℕ) → length (add_prefix_trans ts p lo n) ≡ length ts
+unfolding add_prefix_trans
+apt-length ts p lo zero = refl
+apt-length ts p lo (suc n) =
+  apt-length (set ts lo (bump p (tr ts lo))) p (suc lo) n ∙ length-set ts lo (bump p (tr ts lo))
+
+pub apt-at : (ts : List Trans) (p lo n k : ℕ) → lo + n ≤ length ts
+  → tr (add_prefix_trans ts p lo n) k ≡ cond (leb lo k && ltb k (lo + n)) (bump p (tr ts k)) (tr ts k)
+unfolding add_prefix_trans
+apt-at ts p lo zero k le =
+  bool_cases (leb lo k) (λ e. let f : ltb k (lo + 0) ≡ false = grind (e) in rw (e, f) refl) (λ e. rw e refl)
+apt-at ts p lo (suc n) k le =
+  let a : Trans = bump p (tr ts lo) in
+  let ts2 : List Trans = set ts lo a in
+  let ih : tr (add_prefix_trans ts2 p (suc lo) n) k ≡ cond (leb (suc lo) k && ltb k (suc lo + n)) (bump p (tr ts2 k)) (tr ts2 k) =
+    apt-at ts2 p (suc lo) n k (omega (le, length-set ts lo a)) in
+  let c1 : (k < lo) ⊎ (lo ≤ k) = omega in
+  elim c1 [
+    inl l ↦
+      let a1 : leb (suc lo) k ≡ false = grind (l) in
+      let a2 : leb lo k ≡ false = grind (l) in
+      let ne : tr ts2 k ≡ tr ts k = get_or-set-ne ts lo k a no_trans (λ q. absurd (omega (q, l))) in
+      let s1 : cond (leb (suc lo) k && ltb k (suc lo + n)) (bump p (tr ts2 k)) (tr ts2 k) ≡ tr ts k = rw a1 ne in
+      let s2 : cond (leb lo k && ltb k (lo + suc n)) (bump p (tr ts k)) (tr ts k) ≡ tr ts k = rw a2 refl in
+      ih ∙ s1 ∙ sym s2
+  | inr g ↦
+      let c2 : (k ≡ lo) ⊎ (lo < k) = omega g in
+      elim c2 [
+        inl q ↦
+          let a1 : leb (suc lo) k ≡ false = grind (q) in
+          let a2 : leb lo k ≡ true = grind (q) in
+          let a3 : ltb k (lo + suc n) ≡ true = grind (q) in
+          let sm : tr ts2 lo ≡ a = get_or-set_same ts lo a no_trans (omega le) in
+          let sm2 : tr ts2 k ≡ bump p (tr ts k) = subst (λ x. tr ts2 x ≡ bump p (tr ts x)) (sym q) sm in
+          let s1 : cond (leb (suc lo) k && ltb k (suc lo + n)) (bump p (tr ts2 k)) (tr ts2 k) ≡ bump p (tr ts k) = rw a1 sm2 in
+          let s2 : cond (leb lo k && ltb k (lo + suc n)) (bump p (tr ts k)) (tr ts k) ≡ bump p (tr ts k) = rw (a2, a3) refl in
+          ih ∙ s1 ∙ sym s2
+      | inr l ↦
+          let a1 : leb (suc lo) k ≡ true = grind (l) in
+          let a2 : leb lo k ≡ true = grind (l) in
+          let a3 : ltb k (suc lo + n) ≡ ltb k (lo + suc n) = ap (ltb k) (omega) in
+          let ne : tr ts2 k ≡ tr ts k = get_or-set-ne ts lo k a no_trans (λ q. absurd (omega (q, l))) in
+          let s1 : cond (leb (suc lo) k && ltb k (suc lo + n)) (bump p (tr ts2 k)) (tr ts2 k)
+              ≡ cond (ltb k (lo + suc n)) (bump p (tr ts k)) (tr ts k) = rw (a1, a3, ne) refl in
+          let s2 : cond (leb lo k && ltb k (lo + suc n)) (bump p (tr ts k)) (tr ts k)
+              ≡ cond (ltb k (lo + suc n)) (bump p (tr ts k)) (tr ts k) = rw a2 refl in
+          ih ∙ s1 ∙ sym s2 ] ]
+
+pub find-map : (d : ℕ) (ts : List Trans) (b : ℕ)
+  → find (map (bump d) ts) b ≡ elim (find ts b) [ none ↦ none | some t ↦ some (bump d t) ]
+find-map d [] b = refl
+find-map d (t ∷ ts) b = bool_cases (eqb t.inp b) (λ e. rw e refl) (λ e. rw e (find-map d ts b))
+
+pub follow-bump : (bs : List ℕ) (acc d : ℕ) (key : List ℕ) (ts : List Trans) (b : ℕ)
+  → follow bs acc key (tedge (map (bump d) ts) b) ≡ follow bs (add64 acc d) key (tedge ts b)
+follow-bump bs acc d key ts b = go (find ts b) refl
+  where
+    go : (o : Option Trans) → find ts b ≡ o
+      → follow bs acc key (tedge (map (bump d) ts) b) ≡ follow bs (add64 acc d) key (tedge ts b)
+    go none e = rw (find-map d ts b, e) refl
+    go (some t) e =
+      rw (find-map d ts b, e) (ap (λ x. look bs t.addr x key) (add64-add2 acc d t.out ∙ sym (add64-add acc d t.out)))
+
+-- Transition `k` of a frame is transition `start + k` of `trans`.
+pub seg-length : (st : Builder) (m : ℕ) → (frame st m).start ≤ frame_end st m → frame_end st m ≤ length st.trans
+  → length (seg st m) ≡ frame_end st m - (frame st m).start
+seg-length st m a b =
+  length-take (frame_end st m - (frame st m).start) (drop (frame st m).start st.trans)
+    ∙ omega (length-drop (frame st m).start st.trans, a, b)
+
+pub seg-at : (st : Builder) (m k : ℕ) → k < frame_end st m - (frame st m).start
+  → tr (seg st m) k ≡ tr st.trans ((frame st m).start + k)
+seg-at st m k lt =
+  get_or-take (frame_end st m - (frame st m).start) (drop (frame st m).start st.trans) k no_trans lt
+    ∙ get_or-drop (frame st m).start st.trans k no_trans
+
+-- The builder after adding `d` to what leaves frame `j`, when there is such a frame.
+abbrev pub aop_frame : Frame → ℕ → Frame
+aop_frame f d = record f {
+  final_out = cond f.final (add64 d f.final_out) f.final_out;
+  last_out = cond f.has_last (add64 d f.last_out) f.last_out }
+
+abbrev pub aopR : Builder → ℕ → ℕ → Builder
+aopR st j d =
+  record st {
+    frames = set st.frames j (aop_frame (frame st j) d);
+    trans = add_prefix_trans st.trans d (frame st j).start (frame_end st j - (frame st j).start) }
+
+pub aop-start : (st : Builder) (j d m : ℕ) → (frame (aopR st j d) m).start ≡ (frame st m).start
+aop-start st j d m =
+  let c : (m ≡ j) ⊎ (m ≢ j) = omega in
+  elim c [
+    inl q ↦
+      let c2 : (j < length st.frames) ⊎ (length st.frames ≤ j) = omega in
+      elim c2 [
+        inl l ↦ subst (λ x. (frame (aopR st j d) x).start ≡ (frame st x).start) (sym q)
+          (ap (λ f. f.start) (get_or-set_same st.frames j (aop_frame (frame st j) d) (empty_frame false) l))
+      | inr g ↦ ap (λ F. (get_or F m (empty_frame false)).start) (set_of_length-le st.frames j (aop_frame (frame st j) d) g) ]
+  | inr ne ↦ ap (λ f. f.start) (get_or-set-ne st.frames j m (aop_frame (frame st j) d) (empty_frame false) (λ q. ne (sym q))) ]
+
+pub aop-end : (st : Builder) (j d m : ℕ) → frame_end (aopR st j d) m ≡ frame_end st m
+aop-end st j d m =
+  let L : length (aopR st j d).frames ≡ length st.frames = length-set st.frames j (aop_frame (frame st j) d) in
+  let T : length (aopR st j d).trans ≡ length st.trans =
+    apt-length st.trans d (frame st j).start (frame_end st j - (frame st j).start) in
+  bool_cases (ltb (m + 1) (length st.frames))
+    (λ c. let e1 : frame_end (aopR st j d) m ≡ (frame (aopR st j d) (m + 1)).start = grind_qf (c, L) in
+      let e2 : frame_end st m ≡ (frame st (m + 1)).start = grind_qf (c) in
+      e1 ∙ aop-start st j d (m + 1) ∙ sym e2)
+    (λ c. let e1 : frame_end (aopR st j d) m ≡ length (aopR st j d).trans = grind_qf (c, L) in
+      let e2 : frame_end st m ≡ length st.trans = grind_qf (c) in
+      e1 ∙ T ∙ sym e2)
+
+-- Where transition `k` of frame `m` stands after the shift, as an index into the old `trans`.
+pub aop-tr : (st : Builder) (j d m k : ℕ) → Starts st → j < length st.frames → m < length st.frames
+  → k < frame_end st m - (frame st m).start
+  → tr (seg (aopR st j d) m) k
+    ≡ cond (leb (frame st j).start ((frame st m).start + k) && ltb ((frame st m).start + k) ((frame st j).start + (frame_end st j - (frame st j).start)))
+        (bump d (tr (seg st m) k)) (tr (seg st m) k)
+aop-tr st j d m k sts lj lm lk =
+  let S : Builder = aopR st j d in
+  let sj = sts j lj in
+  let s0 : (frame S m).start ≡ (frame st m).start = aop-start st j d m in
+  let lk2 : k < frame_end S m - (frame S m).start = omega (lk, s0, aop-end st j d m) in
+  let at0 : tr (seg st m) k ≡ tr st.trans ((frame st m).start + k) = seg-at st m k lk in
+  seg-at S m k lk2 ∙ ap (λ x. tr S.trans (x + k)) s0
+    ∙ apt-at st.trans d (frame st j).start (frame_end st j - (frame st j).start) ((frame st m).start + k) (omega (sj.0, sj.1))
+    ∙ ap (λ t. cond (leb (frame st j).start ((frame st m).start + k) && ltb ((frame st m).start + k) ((frame st j).start + (frame_end st j - (frame st j).start)))
+        (bump d t) t) (sym at0)
+
+pub aop-seg-len : (st : Builder) (j d m : ℕ) → Starts st → m < length st.frames
+  → length (seg (aopR st j d) m) ≡ frame_end st m - (frame st m).start
+aop-seg-len st j d m sts lm =
+  let sm = sts m lm in
+  let s0 = aop-start st j d m in
+  let e0 = aop-end st j d m in
+  let T : length (aopR st j d).trans ≡ length st.trans =
+    apt-length st.trans d (frame st j).start (frame_end st j - (frame st j).start) in
+  seg-length (aopR st j d) m (omega (s0, e0, sm.0)) (omega (e0, sm.1, T)) ∙ omega (s0, e0)
+
+pub aop-seg-other : (st : Builder) (j d m : ℕ) → Starts st → j < length st.frames → m < length st.frames → m ≢ j
+  → seg (aopR st j d) m ≡ seg st m
+aop-seg-other st j d m sts lj lm ne =
+  let sm = sts m lm in
+  let sj = sts j lj in
+  let len : length (seg st m) ≡ frame_end st m - (frame st m).start = seg-length st m sm.0 sm.1 in
+  trans-ext (seg (aopR st j d) m) (seg st m) (aop-seg-len st j d m sts lm ∙ sym len) (λ k lk.
+    let lk1 : k < frame_end st m - (frame st m).start = omega (lk, aop-seg-len st j d m sts lm) in
+    let c : (m < j) ⊎ (j < m) = omega ne in
+    let off : (leb (frame st j).start ((frame st m).start + k) && ltb ((frame st m).start + k) ((frame st j).start + (frame_end st j - (frame st j).start))) ≡ false =
+      elim c [
+        inl l ↦
+          let z : m + 1 + (j - m - 1) ≡ j = omega l in
+          let mono : frame_end st m ≤ (frame st j).start =
+            subst (λ x. frame_end st m ≤ (frame st x).start) z (starts-mono st m (j - m - 1) sts (omega (z, lj))) in
+          let f1 : leb (frame st j).start ((frame st m).start + k) ≡ false = grind (mono, lk1, sm.0) in
+          rw f1 refl
+      | inr l ↦
+          let z : j + 1 + (m - j - 1) ≡ m = omega l in
+          let mono : frame_end st j ≤ (frame st m).start =
+            subst (λ x. frame_end st j ≤ (frame st x).start) z (starts-mono st j (m - j - 1) sts (omega (z, lm))) in
+          let f2 : ltb ((frame st m).start + k) ((frame st j).start + (frame_end st j - (frame st j).start)) ≡ false =
+            grind (mono, sj.0) in
+          bool_cases (leb (frame st j).start ((frame st m).start + k)) (λ e. rw (e, f2) refl) (λ e. rw e refl) ] in
+    let r2 : cond (leb (frame st j).start ((frame st m).start + k) && ltb ((frame st m).start + k) ((frame st j).start + (frame_end st j - (frame st j).start))) (bump d (tr (seg st m) k)) (tr (seg st m) k) ≡ tr (seg st m) k = rw off refl in
+    aop-tr st j d m k sts lj lm lk1 ∙ r2)
+
+pub aop-seg-here : (st : Builder) (j d : ℕ) → Starts st → j < length st.frames
+  → seg (aopR st j d) j ≡ map (bump d) (seg st j)
+aop-seg-here st j d sts lj =
+  let sj = sts j lj in
+  let len : length (seg st j) ≡ frame_end st j - (frame st j).start = seg-length st j sj.0 sj.1 in
+  trans-ext (seg (aopR st j d) j) (map (bump d) (seg st j))
+    (aop-seg-len st j d j sts lj ∙ sym len ∙ sym (length-map (seg st j) (bump d))) (λ k lk.
+    let lk1 : k < frame_end st j - (frame st j).start = omega (lk, aop-seg-len st j d j sts lj) in
+    let on : (leb (frame st j).start ((frame st j).start + k) && ltb ((frame st j).start + k) ((frame st j).start + (frame_end st j - (frame st j).start))) ≡ true =
+      grind (lk1) in
+    let r2 : cond (leb (frame st j).start ((frame st j).start + k) && ltb ((frame st j).start + k) ((frame st j).start + (frame_end st j - (frame st j).start))) (bump d (tr (seg st j) k)) (tr (seg st j) k) ≡ bump d (tr (seg st j) k) = rw on refl in
+    aop-tr st j d j k sts lj lj lk1 ∙ r2
+      ∙ sym (get_or-map_of_lt (seg st j) no_trans no_trans k (bump d) (omega (lk1, len))))
+
+-- Builders that agree on the frames from `n` on, and on their transitions, read the same from those frames.
+pub fl-up : (st : Builder) (F : List Frame) (T : List Trans) (n p : ℕ) → length F ≡ length st.frames
+  → ((m : ℕ) → n ≤ m → get_or F m (empty_frame false) ≡ frame st m)
+  → ((m : ℕ) → n ≤ m → m < length st.frames → seg (record st { frames = F; trans = T }) m ≡ seg st m)
+  → (key : List ℕ) (m acc : ℕ) → n ≤ m → m < length st.frames
+  → fl (record st { frames = F; trans = T }) p m acc key ≡ fl st p m acc key
+unfolding fl
+fl-up st F T n p LF FE SE [] m acc le lt = rw (FE m le) refl
+fl-up st F T n p LF FE SE (b ∷ key) m acc le lt =
+  let S : Builder = record st { frames = F; trans = T } in
+  let H : Bool = (frame st m).has_last && eqb (frame st m).last_inp b in
+  let A : ℕ = add64 acc (frame st m).last_out in
+  bool_cases (ltb (m + 1) (length st.frames))
+    (λ c.
+      let ih : fl S p (m + 1) A key ≡ fl st p (m + 1) A key = fl-up st F T n p LF FE SE key (m + 1) A (omega le) (grind (c)) in
+      let e1 : fl S p m acc (b ∷ key) ≡ cond H (cond (ltb (m + 1) (length st.frames)) (fl S p (m + 1) A key) (look st.bytes p A key))
+          (follow st.bytes acc key (tedge (seg st m) b)) = rw (SE m le lt, FE m le, LF) refl in
+      e1 ∙ ap (λ x. cond H (cond (ltb (m + 1) (length st.frames)) x (look st.bytes p A key)) (follow st.bytes acc key (tedge (seg st m) b))) ih)
+    (λ c. rw (SE m le lt, FE m le, LF, c) refl)
+
+-- Adding `d` to what leaves frame `j` is adding it on the way in.
+pub aop-fl : (st : Builder) (j d p : ℕ) → Starts st → j < length st.frames
+  → (key : List ℕ) (acc : ℕ) → fl (aopR st j d) p j acc key ≡ fl st p j (add64 acc d) key
+unfolding fl
+aop-fl st j d p sts lj [] acc =
+  let fj : frame (aopR st j d) j ≡ aop_frame (frame st j) d =
+    get_or-set_same st.frames j (aop_frame (frame st j) d) (empty_frame false) lj in
+  bool_cases (frame st j).final
+    (λ e. rw (fj, e) (ap some (add64-add2 acc d (frame st j).final_out ∙ sym (add64-add acc d (frame st j).final_out))))
+    (λ e. rw (fj, e) refl)
+aop-fl st j d p sts lj (b ∷ key) acc =
+  let S : Builder = aopR st j d in
+  let F : List Frame = set st.frames j (aop_frame (frame st j) d) in
+  let T : List Trans = add_prefix_trans st.trans d (frame st j).start (frame_end st j - (frame st j).start) in
+  let fj : frame S j ≡ aop_frame (frame st j) d = get_or-set_same st.frames j (aop_frame (frame st j) d) (empty_frame false) lj in
+  let sg : seg S j ≡ map (bump d) (seg st j) = aop-seg-here st j d sts lj in
+  let LF : length S.frames ≡ length st.frames = length-set st.frames j (aop_frame (frame st j) d) in
+  let lo : ℕ = (frame st j).last_out in
+  let aa : add64 acc (add64 d lo) ≡ add64 (add64 acc d) lo = add64-add2 acc d lo ∙ sym (add64-add acc d lo) in
+  let fb : follow st.bytes acc key (tedge (map (bump d) (seg st j)) b) ≡ follow st.bytes (add64 acc d) key (tedge (seg st j) b) =
+    follow-bump st.bytes acc d key (seg st j) b in
+  let hS : (frame st j).has_last ≡ true → (frame S j).has_last ≡ true = λ h. ap (λ f. f.has_last) fj ∙ h in
+  let iS : (frame S j).last_inp ≡ (frame st j).last_inp = ap (λ f. f.last_inp) fj in
+  let oS : (frame st j).has_last ≡ true → (frame S j).last_out ≡ add64 d lo = λ h.
+    let o2 : cond (frame st j).has_last (add64 d lo) lo ≡ add64 d lo = rw h refl in ap (λ f. f.last_out) fj ∙ o2 in
+  let cS : ltb (j + 1) (length st.frames) ≡ true → ltb (j + 1) (length S.frames) ≡ true = λ c. ap (λ n. ltb (j + 1) n) LF ∙ c in
+  bool_cases (frame st j).has_last
+    (λ h. bool_cases (eqb (frame st j).last_inp b)
+      (λ eb. bool_cases (ltb (j + 1) (length st.frames))
+        (λ c.
+          let FE : (m : ℕ) → j + 1 ≤ m → get_or F m (empty_frame false) ≡ frame st m = λ m l.
+            get_or-set-ne st.frames j m (aop_frame (frame st j) d) (empty_frame false) (λ q. absurd (omega (q, l))) in
+          let SE : (m : ℕ) → j + 1 ≤ m → m < length st.frames → seg S m ≡ seg st m = λ m l lm.
+            aop-seg-other st j d m sts lj lm (λ q. absurd (omega (q, l))) in
+          let up : fl S p (j + 1) (add64 (add64 acc d) lo) key ≡ fl st p (j + 1) (add64 (add64 acc d) lo) key =
+            fl-up st F T (j + 1) p LF FE SE key (j + 1) (add64 (add64 acc d) lo) (omega) (grind (c)) in
+          let e1 : fl S p j acc (b ∷ key) ≡ fl S p (j + 1) (add64 acc (add64 d lo)) key = rw (hS h, iS, eb, cS c, oS h) refl in
+          let e2 : fl st p j (add64 acc d) (b ∷ key) ≡ fl st p (j + 1) (add64 (add64 acc d) lo) key = rw (h, eb, c) refl in
+          e1 ∙ ap (λ x. fl S p (j + 1) x key) aa ∙ up ∙ sym e2)
+        (λ c.
+          let cS : ltb (j + 1) (length S.frames) ≡ false = ap (λ n. ltb (j + 1) n) LF ∙ c in
+          let e1 : fl S p j acc (b ∷ key) ≡ look st.bytes p (add64 acc (add64 d lo)) key = rw (hS h, iS, eb, cS, oS h) refl in
+          let e2 : fl st p j (add64 acc d) (b ∷ key) ≡ look st.bytes p (add64 (add64 acc d) lo) key = rw (h, eb, c) refl in
+          e1 ∙ ap (λ x. look st.bytes p x key) aa ∙ sym e2))
+      (λ eb. rw (sg, fj, h, eb) fb))
+    (λ h. rw (sg, fj, h) fb)

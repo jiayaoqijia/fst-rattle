@@ -50,10 +50,10 @@
 > gives `DuplicateKey` or `OutOfOrder` exactly when the crate does, and then changes nothing; `Map::new` opens a buffer
 > exactly when its length, version and root allow it. A node that the registry shares reads back as exactly the node
 > that was asked for. Every function ends and never panics, on any bytes. A stream gives its keys in strictly
-> increasing order and within its bounds.
-> **Only tested:** that `get` on the bytes a builder wrote gives exactly the inserted value, and nothing for other keys,
-> and that a stream gives every pair. Both sides are defined over the bytes, but the theorem that joins them is not
-> proved. The tests compare 1,206 buffers with the crate's, byte for byte, and 590,341 answers.
+> increasing order and within its bounds. And the theorem that joins the two sides: a map that a builder finished
+> gives, for each key that went in, its value, and nothing for any other key; and its stream gives every pair that
+> went in, in order, and no other. The tests also compare 1,206 buffers with the crate's, byte for byte, and 590,341
+> answers.
 > **Missing:** automata (Levenshtein, regular expressions, prefixes), the set operations of several streams (union,
 > intersection, difference), streams in reverse, writing to an `io::Write`, the versions 1 and 2 of the format, and
 > checking the checksum. **Differs:** a stream finds each key from the root instead of keeping a stack, so it holds no
@@ -100,7 +100,8 @@ while let Some((k, v)) = s.next(&map) {
 | `insert` refuses an equal or a smaller key, as the crate does, and the builder stays as it was | **Proved** |
 | Reading any bytes ends with an error or an answer, never a panic | **Proved** |
 | A stream gives its keys in strictly increasing order, within its bounds | **Proved** |
-| `get` of the bytes that a builder wrote gives the inserted value, and none for other keys; a stream gives every pair | **Tested**, in 590,341 answers |
+| `get` of the bytes that a builder wrote gives the inserted value, and none for other keys | **Proved**, for every list of pairs that the builder takes |
+| A stream of a finished map gives every pair in its bounds, and no other | **Proved**, and **tested** in 590,341 answers |
 | Building and lookups take about as long as in the crate, and a stream 3 to 6 times as long | **Measured**, in five runs on one shared machine |
 
 ## Features
@@ -215,6 +216,19 @@ smallest key at or after the lower bound, if it is below the upper one, and then
 lemma `increasing` in [`fst/specs/Lemmas/Order.antt`](fst/specs/Lemmas/Order.antt) follows: of two keys one after the
 other, the second is larger. The [example](example/src/main.rt) proves its own contract with it.
 
+**A finished map gives back what went in.** `map-get` in [`fst/specs/Lemmas/Joined.antt`](fst/specs/Lemmas/Joined.antt)
+says it for callers: if a new builder took the pairs `ps` in turn, each `insert` giving `Ok`, and the bytes of
+`into_inner` open as a map `m`, then `get` of `m` gives, for each key, the value of the pair with that key, and `None`
+for any key that didn't go in. The proof follows what the builder holds after each key: the nodes it wrote and the
+frames of the nodes it hasn't written yet stand together for the pairs so far, and writing a node, freezing a frame or
+sharing a suffix keeps that. The [example](example/src/main.rt) proves its own contract with `map-get`.
+
+**A stream gives every pair.** `map-next` in [`fst/specs/Lemmas/Next.antt`](fst/specs/Lemmas/Next.antt) says it for
+the same map: each step gives a pair that went in, the smallest key after the stream's place that is below its upper
+bound, and the stream then stands after that key; a stream that was not over ends only when no key that went in is left
+after its place and below the bound. So a stream of the whole map gives every pair once, in order. The proof follows
+`seek` down along the bound and back up, and shows that the smallest inputs from a node lead to its smallest key.
+
 **Any bytes are safe.** Every function is total: it ends, and never panics or reads out of bounds, on every buffer
 and key. The reader checks each size and address before it reads, and a walk down only goes to the empty node or to an
 address below the current node's, so it can't go round in a circle.
@@ -223,8 +237,6 @@ address below the current node's, so it can't go round in a circle.
 
 | Question | What there is instead |
 |:--|:--|
-| Does `get` of the builder's bytes give the inserted value, and none for other keys? | Both are defined over the bytes, but the theorem that joins them is not proved. The tests check it for 1,206 buffers |
-| Does a stream give every pair of the map, and no other? | It is proved to give keys in order and within bounds. That none is left out is tested |
 | Is the definition of the builder the crate's? | It follows the crate's code, and the tests compare the bytes |
 | Is a buffer that opens undamaged? | The checksum is written but not checked. A damaged buffer gives an error or some answer |
 | Is it fast? | [Benchmarks](#benchmarks), and nothing is proved |
@@ -237,11 +249,18 @@ Lines, without comments and blank ones:
 
 | Code | Contracts | Specification | Proofs |
 |--:|--:|--:|--:|
-| 1,102 | 142 | 622 | 1,176 |
+| 1,079 | 165 | 512 | 6,425 |
 
 The builder was the most work. Its state is kept flat, as a list of frames and one list of transitions, so that the
 definition can follow the code line by line, and the registry stores only addresses: it compares a node with a row by
 decoding the row's bytes again, so a wrong row can only cost room, never meaning.
+
+Most of the proofs are the theorem that a finished map gives back what went in. It follows the builder key by key with
+one invariant: a lookup through the frames, down to the nodes already written, gives the lookup of the pairs so far.
+Each step of the builder needed its own lemma, since freezing a frame, writing it as a node, sharing a suffix and
+moving outputs toward the leaves each change the frames in another way. The stream's theorem then needed that every
+node the builder writes is live: it reads back, it is final or has a transition, and its transitions lead to live
+nodes. From there, the smallest inputs lead to the smallest key, and `seek` finds the smallest key after its bound.
 
 ## Design
 

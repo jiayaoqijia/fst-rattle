@@ -91,12 +91,18 @@ The lemmas for callers are under `Rattle.fst.specs.Lemmas`:
 | `Order.next_gives m c r c2 e` | A pair that `next` gives is within the bounds, and the cursor then excludes its key |
 | `Order.increasing m c r c2 r2 c3 e1 e2` | Of two pairs one after the other, `before r.0 r2.0 ≡ true` |
 | `Sharing.compile_shares st fin fo ts other kept` | When `compile` writes no bytes, its address reads as the node asked for (`Reads`) |
+| `Joined.map-get ps b e P small m o k bk` | If `fill new_builder ps ≡ Ok b` and `opened (finish b) ≡ Ok m`, then `get m.bytes m.root k ≡ lookup ps k` |
+| `Next.map-next ps b e P small m o c bl` | For the same map and a cursor `c` whose `lo` is bytes, `NextOut m (lookup ps) c`: a pair that `next` gives went in, its key is the smallest after `c` below the bound, and the cursor then stands after it; when `c.done ≡ false` and `next` gives `none`, no key that went in is after `c` and below the bound |
+| `Keys.lookup-snoc ps k v key` | `lookup (ps ++ [(k, v)]) key` is `some v` if `key` is `k`, else `lookup ps key` |
+
+`fill st ps` is the builder after inserting the pairs `ps` in turn, if each gave `Ok`. `Pairs ps` asks that each key is
+bytes and each value is below 2⁶⁴; a slice of `u8` gives the first through `known.ranges.KEY-items`, and `u64` the second.
+`small` is `length (finish b) < 2 ^ 64`, from the facts of the `Vec` that `into_inner` gives.
 
 [`example/proofs/Lib.antt`](../../example/proofs/Lib.antt) proves with `increasing` that the first two keys of a map
-come in order. Copy it.
+come in order, and with `map-get` that a map of one key gives its value. Copy it.
 
-What is not proved: that `get` of the bytes a builder wrote gives the inserted values, and that a stream leaves no pair
-out. They are tested against the crate. Don't build a proof on them; say that it rests on the tests.
+`Next.next-ok` says the same for any map whose `get` answers as a given function, if its root is a `Top` node.
 
 ## Check your work
 

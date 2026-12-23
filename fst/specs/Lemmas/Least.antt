@@ -1,0 +1,225 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From a live node, going down along the smallest inputs to a final node gives its smallest key.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Trans, tr
+from Rattle.fst.specs.Format use Header, decode, empty_final, find_input, input, output, target
+from Rattle.fst.specs.Lemmas.Deep use LiveN, NonEmpty
+from Rattle.fst.specs.Lemmas.Lex use lt, lt-asym, lt-cons-less, lt-cons-same
+from Rattle.fst.specs.Lemmas.Look use Node, edge, find, look, node-cons, node-nil, tedge
+from Rattle.fst.specs.Lemmas.Look use follow as lfollow
+from Rattle.fst.specs.Lemmas.Many use TransOk, bool_cases
+from Rattle.fst.specs.Lemmas.Pieces use Increasing, find-hit, find-some, inc-unique
+from Rattle.fst.specs.Lemmas.Stable use Bytes, decode-shape
+from Rattle.fst.specs.Lemmas.Written use Full, full-node
+from Rattle.fst.specs.Reading use add64
+from Rattle.fst.specs.Streams use Edge, above, above_bound, best, complete, follow
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A live node, the empty one too
+
+abbrev pub View : List ℕ → ℕ → ℕ → Type 0
+View bs n a =
+  (fin : Bool) × (fo : ℕ) × (ts : List Trans) × Full bs a fin fo ts × (((a ≡ 0) × (fin ≡ true)) ⊎ ((16 ≤ a) × (a < length bs)))
+    × TransOk a ts × NonEmpty fin ts × ((k : ℕ) → k < length ts → LiveN bs n (tr ts k).addr)
+
+pub full-zero : (bs : List ℕ) → Full bs 0 true 0 []
+unfolding decode find_input
+full-zero bs = (empty_final, refl, refl, refl, refl, (λ k l. absurd (omega l)), λ b l. refl)
+
+pub live-view : (bs : List ℕ) (n a : ℕ) → LiveN bs (suc n) a → View bs n a
+live-view bs n a l =
+  elim l [
+    inl z ↦
+      let nil : List Trans = [] in
+      let tok : TransOk 0 nil = (((λ k q. absurd (omega q)), (λ j k q r. absurd (omega r))), (λ k q. absurd (omega q)), (λ k q. absurd (omega q))) in
+      subst (View bs n) (sym z) (true, 0, nil, full-zero bs, inl (refl, refl), tok, inl refl, λ k q. absurd (omega q))
+  | inr p ↦ (p.0, p.1, p.2, p.3, inr (p.4, p.5), p.6, p.7, p.8) ]
+
+pub live-decode : (bs : List ℕ) (n a : ℕ) → LiveN bs n a → (h : Header) × (decode bs a ≡ some h)
+live-decode bs zero a l = absurd l
+live-decode bs (suc n) a l = let v = live-view bs n a l in (v.3.0, v.3.1)
+
+-- Following transition `k` of a live node.
+pub follow-live : (bs : List ℕ) (n a : ℕ) (V : View bs n a) (h : Header) → decode bs a ≡ some h → (k : ℕ)
+  → k < length V.2 → (h2 : Header) → decode bs (tr V.2 k).addr ≡ some h2
+  → follow bs h k ≡ some (record { out = (tr V.2 k).out; addr = (tr V.2 k).addr; node = h2 })
+follow-live bs n a V h e k lk h2 e2 =
+  let ts : List Trans = V.2 in
+  let hh : V.3.0 ≡ h = cc (sym V.3.1 ∙ e) in
+  let p = subst (λ x. (input bs x k ≡ (tr ts k).inp) × (output bs x k ≡ (tr ts k).out) × (target bs x k ≡ some (tr ts k).addr))
+    hh (V.3.5 k lk) in
+  let ha : h.addr ≡ a = (decode-shape bs a h e).0 in
+  let ck : (eqb (tr ts k).addr 0 || ltb (tr ts k).addr h.addr) ≡ true =
+    elim (V.5.2 k lk) [ inl z ↦ grind (z) | inr q ↦ grind (q.1, ha) ] in
+  rw (p.2, ck, e2, p.1) refl
+
+-- ---- The smallest input above a bound
+
+abbrev pub Best : List ℕ → Header → Option ℕ → ℕ → Type 0
+Best bs h bnd n =
+  ((j : ℕ) → best bs h bnd n ≡ some j → (j < n) × (above_bound bnd (input bs h j) ≡ true)
+     × ((k : ℕ) → k < n → above_bound bnd (input bs h k) ≡ true → input bs h j ≤ input bs h k))
+  × (best bs h bnd n ≡ none → (k : ℕ) → k < n → above_bound bnd (input bs h k) ≡ false)
+
+pub best-ok : (bs : List ℕ) (h : Header) (bnd : Option ℕ) (n : ℕ) → Best bs h bnd n
+unfolding best
+best-ok bs h bnd zero = ((λ j e. absurd (cc e)), λ e k l. absurd (omega l))
+best-ok bs h bnd (suc m) =
+  let IH = best-ok bs h bnd m in
+  let I : ℕ → ℕ = λ k. input bs h k in
+  let A : ℕ → Bool = λ k. above_bound bnd (input bs h k) in
+  bool_cases (A m)
+    (λ am. go (best bs h bnd m) refl am IH)
+    (λ am.
+      let e : best bs h bnd (suc m) ≡ best bs h bnd m = rw am refl in
+      ( (λ j ej. let q = IH.0 j (sym e ∙ ej) in
+          (omega q.0, q.1, λ k l ak. let c : (k < m) ⊎ (k ≡ m) = omega l in
+             elim c [ inl l2 ↦ q.2 k l2 ak | inr km ↦ absurd (cc (sym am ∙ ap A (sym km) ∙ ak)) ]))
+      , λ en k l. let c : (k < m) ⊎ (k ≡ m) = omega l in
+          elim c [ inl l2 ↦ IH.1 (sym e ∙ en) k l2 | inr km ↦ ap A km ∙ am ] ))
+  where
+    go : (o : Option ℕ) → best bs h bnd m ≡ o → above_bound bnd (input bs h m) ≡ true → Best bs h bnd m → Best bs h bnd (suc m)
+    go none eo am IB =
+      let e : best bs h bnd (suc m) ≡ some m = rw (am, eo) refl in
+      ( (λ j ej. let jm : m ≡ j = cc (sym e ∙ ej) in
+          subst (λ x. (x < suc m) × (above_bound bnd (input bs h x) ≡ true)
+                  × ((k : ℕ) → k < suc m → above_bound bnd (input bs h k) ≡ true → input bs h x ≤ input bs h k)) jm
+            (omega, am, λ k l ak. let c : (k < m) ⊎ (k ≡ m) = omega l in
+               elim c [ inl l2 ↦ let f = IB.1 eo k l2 in absurd (cc (sym f ∙ ak))
+                      | inr km ↦ let z : input bs h m ≡ input bs h k = ap (input bs h) (sym km) in omega z ]))
+      , λ en. absurd (cc (sym e ∙ en)) )
+    go (some j0) eo am IB =
+      let q0 = IB.0 j0 eo in
+      bool_cases (ltb (input bs h m) (input bs h j0))
+        (λ c. let e : best bs h bnd (suc m) ≡ some m = rw (am, eo, c) refl in
+          ( (λ j ej. let jm : m ≡ j = cc (sym e ∙ ej) in
+              subst (λ x. (x < suc m) × (above_bound bnd (input bs h x) ≡ true)
+                      × ((k : ℕ) → k < suc m → above_bound bnd (input bs h k) ≡ true → input bs h x ≤ input bs h k)) jm
+                (omega, am, λ k l ak. let cc2 : (k < m) ⊎ (k ≡ m) = omega l in
+                   elim cc2 [ inl l2 ↦ let w = q0.2 k l2 ak in grind (c, w)
+                            | inr km ↦ let z : input bs h m ≡ input bs h k = ap (input bs h) (sym km) in omega z ]))
+          , λ en. absurd (cc (sym e ∙ en)) ))
+        (λ c. let e : best bs h bnd (suc m) ≡ some j0 = rw (am, eo, c) refl in
+          ( (λ j ej. let jj : j0 ≡ j = cc (sym e ∙ ej) in
+              subst (λ x. (x < suc m) × (above_bound bnd (input bs h x) ≡ true)
+                      × ((k : ℕ) → k < suc m → above_bound bnd (input bs h k) ≡ true → input bs h x ≤ input bs h k)) jj
+                (omega q0.0, q0.1, λ k l ak. let cc2 : (k < m) ⊎ (k ≡ m) = omega l in
+                   elim cc2 [ inl l2 ↦ q0.2 k l2 ak
+                            | inr km ↦ let z : input bs h k ≡ input bs h m = ap (input bs h) km in grind (c, z) ]))
+          , λ en. absurd (cc (sym e ∙ en)) ))
+
+-- ---- Down along the smallest inputs
+
+pub opt-some : (o : Option ℕ) → (o ≡ none → ⊥) → (j : ℕ) × (o ≡ some j)
+opt-some none f = absurd (f refl)
+opt-some (some j) f = (j, refl)
+
+-- A key that goes on from a node with these transitions goes along the one for its first byte.
+pub look-hit : (bs : List ℕ) (acc : ℕ) (ts : List Trans) (c : ℕ) (t : List ℕ) (w : ℕ) → lfollow bs acc t (tedge ts c) ≡ some w
+  → (k : ℕ) × (k < length ts) × ((tr ts k).inp ≡ c) × (look bs (tr ts k).addr (add64 acc (tr ts k).out) t ≡ some w)
+look-hit bs acc ts c t w e = go (find ts c) refl
+  where
+    go : (o : Option Trans) → find ts c ≡ o
+      → (k : ℕ) × (k < length ts) × ((tr ts k).inp ≡ c) × (look bs (tr ts k).addr (add64 acc (tr ts k).out) t ≡ some w)
+    go none q = let z : lfollow bs acc t (tedge ts c) ≡ none = rw q refl in absurd (cc (sym z ∙ e))
+    go (some u) q =
+      let F = find-some ts c u q in
+      let e2 : look bs u.addr (add64 acc u.out) t ≡ some w = sym (rw q refl) ∙ e in
+      (F.0, F.1, ap (λ x. x.inp) F.2 ∙ F.3, subst (λ x. look bs x.addr (add64 acc x.out) t ≡ some w) (sym F.2) e2)
+
+pub lt-nil-r : (t : List ℕ) → lt t [] ≡ false
+lt-nil-r [] = refl
+lt-nil-r (b ∷ t) = refl
+
+-- The smallest key from the node at `a`, and its value.
+abbrev pub Smallest : List ℕ → ℕ → ℕ → List ℕ → ℕ → Type 0
+Smallest bs a acc s v =
+  (look bs a acc s ≡ some v) × Bytes s × ((t : List ℕ) (w : ℕ) → Bytes t → look bs a acc t ≡ some w → lt t s ≡ false)
+
+pub complete-ok : (bs : List ℕ) (n a : ℕ) → LiveN bs n a → (h : Header) → decode bs a ≡ some h → (acc : ℕ) (key : List ℕ)
+  (f : ℕ) → a < f → (s : List ℕ) × (v : ℕ) × (complete bs h acc key f ≡ some (key ++ s, v)) × Smallest bs a acc s v
+unfolding complete
+complete-ok bs zero a l h e acc key f lf = absurd l
+complete-ok bs (suc n) a l h e acc key zero lf = absurd (omega lf)
+complete-ok bs (suc n) a l h e acc key (suc f) lf =
+  let V : View bs n a = live-view bs n a l in
+  let ts : List Trans = V.2 in
+  let hh : V.3.0 ≡ h = cc (sym V.3.1 ∙ e) in
+  let hfin : h.final ≡ V.0 = ap (λ x. x.final) (sym hh) ∙ V.3.2 in
+  let hfo : h.final_out ≡ V.1 = ap (λ x. x.final_out) (sym hh) ∙ V.3.3 in
+  let hn : h.ntrans ≡ length ts = ap (λ x. x.ntrans) (sym hh) ∙ V.3.4 in
+  let N : Node bs a V.0 V.1 ts = full-node bs a V.0 V.1 ts V.3 in
+  let R : Type 0 = (s : List ℕ) × (v : ℕ) × (complete bs h acc key (suc f) ≡ some (key ++ s, v)) × Smallest bs a acc s v in
+  bool_cases V.0
+    (λ ft.
+      let v : ℕ = add64 acc V.1 in
+      let nil : List ℕ = [] in
+      let ec : complete bs h acc key (suc f) ≡ some (key ++ nil, v) =
+        let e1 : complete bs h acc key (suc f) ≡ some (key, add64 acc h.final_out) = rw (hfin, ft) refl in
+        e1 ∙ ap (λ x. some (x, add64 acc h.final_out)) (sym (append-nil key)) ∙ ap (λ y. some (key ++ nil, add64 acc y)) hfo in
+      let lk : look bs a acc nil ≡ some v = node-nil bs a V.0 V.1 ts acc N ∙ rw ft refl in
+      (nil, v, ec, (lk, tt, λ t w bt e3. lt-nil-r t)))
+    (λ ff.
+      let ne : 0 < length ts = elim V.6 [ inl q ↦ absurd (cc (sym q ∙ ff)) | inr q ↦ q ] in
+      let B = best-ok bs h none h.ntrans in
+      let Js = opt-some (best bs h none h.ntrans) (λ en. let z = B.1 en 0 (omega (ne, hn)) in cc z) in
+      let j : ℕ = Js.0 in
+      let eo : best bs h none h.ntrans ≡ some j = Js.1 in
+      let q = B.0 j eo in
+      let lj : j < length ts = omega (q.0, hn) in
+      let ix : (k : ℕ) → k < length ts → input bs h k ≡ (tr ts k).inp = λ k lk.
+        (subst (λ x. (input bs x k ≡ (tr ts k).inp) × (output bs x k ≡ (tr ts k).out) × (target bs x k ≡ some (tr ts k).addr))
+          hh (V.3.5 k lk)).0 in
+      let tj : Trans = tr ts j in
+      let c : ℕ = tj.inp in
+      let c256 : c < 256 = V.5.0.0 j lj in
+      let kid : LiveN bs n tj.addr = V.7 j lj in
+      let D2 = live-decode bs n tj.addr kid in
+      let fl : follow bs h j ≡ some (record { out = tj.out; addr = tj.addr; node = D2.0 }) = follow-live bs n a V h e j lj D2.0 D2.1 in
+      let acc2 : ℕ = add64 acc tj.out in
+      let tf : tj.addr < f =
+        elim V.4 [
+          inl z ↦ absurd (cc (sym z.1 ∙ ff))
+        | inr p ↦ elim (V.5.2 j lj) [ inl z ↦ omega (z, p.0, lf) | inr r ↦ omega (r.1, lf) ] ] in
+      let IH = complete-ok bs n tj.addr kid D2.0 D2.1 acc2 (key ++ (c ∷ [])) f tf in
+      let s2 : List ℕ = IH.0 in
+      let fam : Option Edge → Option (List ℕ × ℕ) = λ o.
+        elim o [ none ↦ none | some x ↦ complete bs x.node (add64 acc x.out) (key ++ (input bs h j ∷ [])) f ] in
+      let hf0 : h.final ≡ false = hfin ∙ ff in
+      let G : Option ℕ → Option (List ℕ × ℕ) = λ o.
+        elim o [ none ↦ none | some i ↦ elim (follow bs h i) [ none ↦ none | some x ↦ complete bs x.node (add64 acc x.out) (key ++ (input bs h i ∷ [])) f ] ] in
+      let ecc : complete bs h acc key (suc f) ≡ cond h.final (some (key, add64 acc h.final_out)) (G (best bs h none h.ntrans)) = refl in
+      let ec0 : complete bs h acc key (suc f) ≡ fam (follow bs h j) =
+        ecc ∙ ap (λ b. cond b (some (key, add64 acc h.final_out)) (G (best bs h none h.ntrans))) hf0 ∙ ap G eo in
+      let ec1 : complete bs h acc key (suc f) ≡ complete bs D2.0 acc2 (key ++ (input bs h j ∷ [])) f = ec0 ∙ ap fam fl in
+      let ec2 : complete bs D2.0 acc2 (key ++ (input bs h j ∷ [])) f ≡ some ((key ++ (c ∷ [])) ++ s2, IH.1) =
+        ap (λ x. complete bs D2.0 acc2 (key ++ (x ∷ [])) f) (ix j lj) ∙ IH.2 in
+      let ec : complete bs h acc key (suc f) ≡ some (key ++ (c ∷ s2), IH.1) =
+        ec1 ∙ ec2 ∙ ap (λ x. some (x, IH.1)) (append_assoc key (c ∷ []) s2) in
+      let te : tedge ts c ≡ some (tj.out, tj.addr) = rw (find-hit ts j V.5.0 lj) refl in
+      let lk : look bs a acc (c ∷ s2) ≡ some IH.1 = node-cons bs a V.0 V.1 ts acc c s2 N c256 ∙ rw te IH.3.0 in
+      let mn : (t : List ℕ) (w : ℕ) → Bytes t → look bs a acc t ≡ some w → lt t (c ∷ s2) ≡ false = λ t w bt e3.
+        elim t as (λ t1. Bytes t1 → look bs a acc t1 ≡ some w → lt t1 (c ∷ s2) ≡ false) [
+          [] ↦ λ bt1 e4. let z : look bs a acc [] ≡ none = node-nil bs a V.0 V.1 ts acc N ∙ rw ff refl in absurd (cc (sym z ∙ e4))
+        | c2 ∷ t2 ↦ λ bt1 e4.
+            let e5 : lfollow bs acc t2 (tedge ts c2) ≡ some w = sym (node-cons bs a V.0 V.1 ts acc c2 t2 N bt1.0) ∙ e4 in
+            let H = look-hit bs acc ts c2 t2 w e5 in
+            let ge : c ≤ c2 = omega (q.2 H.0 (omega (H.1, hn)) refl, ix j lj, ix H.0 H.1, H.2) in
+            let cs : (c < c2) ⊎ (c ≡ c2) = omega ge in
+            elim cs [
+              inl lc ↦ lt-asym (c ∷ s2) (c2 ∷ t2) (lt-cons-less c c2 s2 t2 lc)
+            | inr ec3 ↦
+                let jk : j ≡ H.0 = inc-unique ts j H.0 V.5.0 lj H.1 (ec3 ∙ sym H.2) in
+                let e6 : look bs tj.addr acc2 t2 ≡ some w = subst (λ x. look bs (tr ts x).addr (add64 acc (tr ts x).out) t2 ≡ some w) (sym jk) H.3 in
+                let m2 : lt t2 s2 ≡ false = IH.3.2 t2 w bt1.1 e6 in
+                subst (λ x. lt (x ∷ t2) (c ∷ s2) ≡ false) ec3 (lt-cons-same c t2 s2 ∙ m2) ] ] bt e3 in
+      (c ∷ s2, IH.1, ec, (lk, (c256, IH.3.1), mn)))

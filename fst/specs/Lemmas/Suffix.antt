@@ -1,0 +1,300 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The frames that the rest of a new key adds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Builder, Frame, Trans, add_suffix, chain, empty_frame, frame, frame_end, tr
+from Rattle.fst.specs.Lemmas.Frames use find-below, fl, seg
+from Rattle.fst.specs.Lemmas.Keys use add64-add, eqk
+from Rattle.fst.specs.Lemmas.Look use find, follow, look, tedge
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-drop, drop-eq-get_or-cons, elements, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-set-ne,
+    get_or-set_same, length, length-append, length-drop, length-set, lengths, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub mid : ℕ → ℕ → Frame
+mid s b = record (empty_frame false) { start = s; has_last = true; last_inp = b }
+
+abbrev pub fin : ℕ → Frame
+fin s = record (empty_frame true) { start = s }
+
+-- A frame for each byte, then a final one.
+unfoldable pub mids : ℕ → List ℕ → List Frame
+mids s [] = fin s ∷ []
+mids s (b ∷ rest) = mid s b ∷ mids s rest
+
+pub chain-is : (fs : List Frame) (s : ℕ) (rest : List ℕ) → chain fs s rest ≡ fs ++ mids s rest
+unfolding chain mids
+chain-is fs s [] = refl
+chain-is fs s (b ∷ rest) =
+  chain-is (fs ++ (mid s b ∷ [])) s rest ∙ append_assoc fs (mid s b ∷ []) (mids s rest)
+
+pub mids-length : (s : ℕ) (rest : List ℕ) → length (mids s rest) ≡ length rest + 1
+unfolding mids
+mids-length s [] = refl
+mids-length s (b ∷ rest) = omega (mids-length s rest)
+
+pub mids-start : (s : ℕ) (rest : List ℕ) (t : ℕ) → t < length rest + 1 → (get_or (mids s rest) t (empty_frame false)).start ≡ s
+unfolding mids
+mids-start s [] zero lt = refl
+mids-start s [] (suc t) lt = absurd (omega lt)
+mids-start s (b ∷ rest) zero lt = refl
+mids-start s (b ∷ rest) (suc t) lt = mids-start s rest t (omega lt)
+
+-- Frames from `length fs` on are those of the rest of a key.
+pub ch-start : (st : Builder) (fs : List Frame) (rest : List ℕ) → st.frames ≡ fs ++ mids (length st.trans) rest
+  → (j : ℕ) → length fs ≤ j → j < length st.frames → (frame st j).start ≡ length st.trans
+ch-start st fs rest e j le lt =
+  let L : length st.frames ≡ length fs + (length rest + 1) =
+    ap length e ∙ length-append fs (mids (length st.trans) rest) ∙ ap (λ x. length fs + x) (mids-length (length st.trans) rest) in
+  ap (λ F. (get_or F j (empty_frame false)).start) e
+    ∙ ap (λ f. f.start) (get_or-append_right fs (mids (length st.trans) rest) (empty_frame false) j le)
+    ∙ mids-start (length st.trans) rest (j - length fs) (omega (lt, L, le))
+
+pub ch-seg : (st : Builder) (fs : List Frame) (rest : List ℕ) → st.frames ≡ fs ++ mids (length st.trans) rest
+  → (j : ℕ) → length fs ≤ j → j < length st.frames → seg st j ≡ []
+ch-seg st fs rest e j le lt =
+  let sj : (frame st j).start ≡ length st.trans = ch-start st fs rest e j le lt in
+  let fe : frame_end st j ≡ length st.trans =
+    bool_cases (ltb (j + 1) (length st.frames))
+      (λ c. let s1 : (frame st (j + 1)).start ≡ length st.trans = ch-start st fs rest e (j + 1) (omega le) (grind (c)) in
+        grind_qf (c, s1))
+      (λ c. grind_qf (c)) in
+  let z : frame_end st j - (frame st j).start ≡ 0 = omega (fe, sj) in
+  ap (λ n. take n (drop (frame st j).start st.trans)) z
+
+pub follow-none : (bs : List ℕ) (acc : ℕ) (key : List ℕ) (b : ℕ) → follow bs acc key (tedge [] b) ≡ none
+follow-none bs acc key b = refl
+
+-- Along the frames of the rest of a key, only that rest reads, with the outputs so far.
+pub chain-fl : (st : Builder) (p : ℕ) (rest : List ℕ) (fs : List Frame) (key : List ℕ) (acc : ℕ)
+  → st.frames ≡ fs ++ mids (length st.trans) rest
+  → fl st p (length fs) acc key ≡ cond (eqk rest key) (some (add64 acc 0)) none
+unfolding fl eqk mids
+chain-fl st p [] fs [] acc e =
+  let s : ℕ = length st.trans in
+  let z0 : length fs - length fs ≡ 0 = omega in
+  let FJ : frame st (length fs) ≡ fin s =
+    ap (λ F. get_or F (length fs) (empty_frame false)) e ∙ get_or-append_right fs (mids s []) (empty_frame false) (length fs) (omega)
+      ∙ ap (λ x. get_or (mids s []) x (empty_frame false)) z0 in
+  rw FJ refl
+chain-fl st p [] fs (b ∷ key) acc e =
+  let s : ℕ = length st.trans in
+  let z0 : length fs - length fs ≡ 0 = omega in
+  let FJ : frame st (length fs) ≡ fin s =
+    ap (λ F. get_or F (length fs) (empty_frame false)) e ∙ get_or-append_right fs (mids s []) (empty_frame false) (length fs) (omega)
+      ∙ ap (λ x. get_or (mids s []) x (empty_frame false)) z0 in
+  let L : length st.frames ≡ length fs + 1 = ap length e ∙ length-append fs (mids s []) in
+  let sg : seg st (length fs) ≡ [] = ch-seg st fs [] e (length fs) (omega) (omega L) in
+  rw (sg, FJ) refl
+chain-fl st p (b0 ∷ rest) fs [] acc e =
+  let s : ℕ = length st.trans in
+  let z0 : length fs - length fs ≡ 0 = omega in
+  let FJ : frame st (length fs) ≡ mid s b0 =
+    ap (λ F. get_or F (length fs) (empty_frame false)) e ∙ get_or-append_right fs (mids s (b0 ∷ rest)) (empty_frame false) (length fs) (omega)
+      ∙ ap (λ x. get_or (mids s (b0 ∷ rest)) x (empty_frame false)) z0 in
+  rw FJ refl
+chain-fl st p (b0 ∷ rest) fs (b ∷ key) acc e =
+  let s : ℕ = length st.trans in
+  let z0 : length fs - length fs ≡ 0 = omega in
+  let FJ : frame st (length fs) ≡ mid s b0 =
+    ap (λ F. get_or F (length fs) (empty_frame false)) e ∙ get_or-append_right fs (mids s (b0 ∷ rest)) (empty_frame false) (length fs) (omega)
+      ∙ ap (λ x. get_or (mids s (b0 ∷ rest)) x (empty_frame false)) z0 in
+  let L : length st.frames ≡ length fs + (length rest + 2) =
+    ap length e ∙ length-append fs (mids s (b0 ∷ rest)) ∙ ap (λ x. length fs + x) (mids-length s (b0 ∷ rest) ∙ omega) in
+  let lt1 : ltb (length fs + 1) (length st.frames) ≡ true = grind (L) in
+  let sg : seg st (length fs) ≡ [] = ch-seg st fs (b0 ∷ rest) e (length fs) (omega) (omega L) in
+  let fs2 : List Frame = fs ++ (mid s b0 ∷ []) in
+  let e2 : st.frames ≡ fs2 ++ mids s rest = e ∙ sym (append_assoc fs (mid s b0 ∷ []) (mids s rest)) in
+  let l2 : length fs2 ≡ length fs + 1 = length-append fs (mid s b0 ∷ []) in
+  let A : ℕ = add64 acc 0 in
+  let ih : fl st p (length fs + 1) A key ≡ cond (eqk rest key) (some (add64 A 0)) none =
+    subst (λ n. fl st p n A key ≡ cond (eqk rest key) (some (add64 A 0)) none) l2 (chain-fl st p rest fs2 key A e2) in
+  let aa : add64 A 0 ≡ add64 acc 0 = add64-add acc 0 0 in
+  bool_cases (eqb b0 b)
+    (λ eb. rw (sg, FJ, eb, lt1) (ih ∙ ap (λ x. cond (eqk rest key) (some x) none) aa))
+    (λ eb. rw (sg, FJ, eb) refl)
+
+-- The last outputs of `n` frames from frame `j` on.
+unfoldable pub psum : Builder → ℕ → ℕ → ℕ
+psum st j zero = 0
+psum st j (suc n) = (frame st j).last_out + psum st (j + 1) n
+
+abbrev pub sfx_top : Builder → ℕ → List ℕ → ℕ → Frame
+sfx_top r i key0 out = record (frame r i) { has_last = true; last_inp = get_or key0 i 0; last_out = out }
+
+-- The builder after the rest of `key0` from byte `i` on went in, with output `out` on its first transition.
+abbrev pub sfx : Builder → ℕ → List ℕ → ℕ → Builder
+sfx r i key0 out = record r { frames = chain (set r.frames i (sfx_top r i key0 out)) (length r.trans) (drop (i + 1) key0) }
+
+pub sfx-is : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → length r.frames ≡ i + 1 → i < length key0
+  → add_suffix r (drop i key0) out ≡ sfx r i key0 out
+sfx-is r i key0 out L1 lk =
+  let bs : List ℕ = drop i key0 in
+  let e0 : eqb (length bs) 0 ≡ false = grind (length-drop i key0, lk) in
+  let eL : length r.frames - 1 ≡ i = omega L1 in
+  let eG : get_or bs 0 0 ≡ get_or key0 i 0 = get_or-drop i key0 0 0 ∙ ap (λ n. get_or key0 n 0) (omega) in
+  let eD : drop 1 bs ≡ drop (i + 1) key0 = drop-drop 1 i key0 in
+  rw e0
+    (ap (λ n. record r { frames = chain (set r.frames n (record (frame r n) { has_last = true; last_inp = get_or bs 0 0; last_out = out }))
+        (length r.trans) (drop 1 bs) }) eL
+      ∙ ap (λ x. record r { frames = chain (set r.frames i (record (frame r i) { has_last = true; last_inp = x; last_out = out }))
+        (length r.trans) (drop 1 bs) }) eG
+      ∙ ap (λ y. record r { frames = chain (set r.frames i (sfx_top r i key0 out)) (length r.trans) y }) eD)
+
+abbrev pub SfxFacts : Builder → ℕ → List ℕ → ℕ → Type 0
+SfxFacts r i key0 out =
+  ((j : ℕ) → j < i → frame (sfx r i key0 out) j ≡ frame r j)
+  × (frame (sfx r i key0 out) i ≡ sfx_top r i key0 out)
+  × ((j : ℕ) → j ≤ i → seg (sfx r i key0 out) j ≡ seg r j)
+  × (length (sfx r i key0 out).frames ≡ length key0 + 1)
+  × ((sfx r i key0 out).frames ≡ set r.frames i (sfx_top r i key0 out) ++ mids (length r.trans) (drop (i + 1) key0))
+  × (length (set r.frames i (sfx_top r i key0 out)) ≡ i + 1)
+  × ((j : ℕ) → j ≤ i → (frame (sfx r i key0 out) j).start ≡ (frame r j).start)
+  × ((j : ℕ) → j ≤ i → frame_end (sfx r i key0 out) j ≡ frame_end r j)
+  × ((t : ℕ) → frame (sfx r i key0 out) (i + 1 + t) ≡ get_or (mids (length r.trans) (drop (i + 1) key0)) t (empty_frame false))
+
+pub sfx-facts : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → length r.frames ≡ i + 1 → i < length key0
+  → SfxFacts r i key0 out
+sfx-facts r i key0 out L1 lk =
+  let S : Builder = sfx r i key0 out in
+  let top : Frame = sfx_top r i key0 out in
+  let fs : List Frame = set r.frames i top in
+  let rest : List ℕ = drop (i + 1) key0 in
+  let d : Frame = empty_frame false in
+  let SF : S.frames ≡ fs ++ mids (length r.trans) rest = chain-is fs (length r.trans) rest in
+  let Lfs : length fs ≡ i + 1 = length-set r.frames i top ∙ L1 in
+  let LS : length S.frames ≡ length key0 + 1 =
+    ap length SF ∙ length-append fs (mids (length r.trans) rest)
+      ∙ omega (Lfs, mids-length (length r.trans) rest, length-drop (i + 1) key0, lk) in
+  let FJ : (j : ℕ) → j < i → frame S j ≡ frame r j = λ j l.
+    ap (λ F. get_or F j d) SF ∙ get_or-append fs (mids (length r.trans) rest) d j (omega (Lfs, l))
+      ∙ get_or-set-ne r.frames i j top d (λ q. absurd (omega (q, l))) in
+  let FI : frame S i ≡ top =
+    ap (λ F. get_or F i d) SF ∙ get_or-append fs (mids (length r.trans) rest) d i (omega Lfs)
+      ∙ get_or-set_same r.frames i top d (omega L1) in
+  let ST : (j : ℕ) → j ≤ i → (frame S j).start ≡ (frame r j).start = λ j le.
+    let c : (j < i) ⊎ (j ≡ i) = omega le in
+    elim c [ inl l ↦ ap (λ f. f.start) (FJ j l)
+           | inr q ↦ subst (λ x. (frame S x).start ≡ (frame r x).start) (sym q) (ap (λ f. f.start) FI) ] in
+  let FE : (j : ℕ) → j ≤ i → frame_end S j ≡ frame_end r j = λ j le.
+    let c : (j < i) ⊎ (j ≡ i) = omega le in
+    elim c [
+      inl l ↦
+        let e1 : frame_end S j ≡ (frame S (j + 1)).start = grind_qf (LS, lk, l) in
+        let e2 : frame_end r j ≡ (frame r (j + 1)).start = grind_qf (L1, l) in
+        e1 ∙ ST (j + 1) (omega l) ∙ sym e2
+    | inr q ↦
+        let e1 : frame_end S j ≡ (frame S (j + 1)).start = grind_qf (LS, lk, q) in
+        let s1 : (frame S (j + 1)).start ≡ length S.trans = ch-start S fs rest SF (j + 1) (omega (Lfs, q)) (omega (LS, lk, q)) in
+        let e2 : frame_end r j ≡ length r.trans = grind_qf (L1, q) in
+        e1 ∙ s1 ∙ sym e2 ] in
+  ( FJ, FI
+  , (λ j le. ap (λ e. take (e - (frame S j).start) (drop (frame S j).start r.trans)) (FE j le)
+      ∙ ap (λ s0. take (frame_end r j - s0) (drop s0 r.trans)) (ST j le))
+  , LS, SF, Lfs, ST, FE
+  , λ t. ap (λ F. get_or F (i + 1 + t) d) SF ∙ get_or-append_right fs (mids (length r.trans) rest) d (i + 1 + t) (omega Lfs)
+      ∙ ap (λ x. get_or (mids (length r.trans) rest) x d) (omega Lfs) )
+
+abbrev pub SfxHyp : Builder → ℕ → List ℕ → Type 0
+SfxHyp r i key0 =
+  (length r.frames ≡ i + 1) × (i < length key0)
+  × ((j : ℕ) → j < i → ((frame r j).has_last ≡ true) × ((frame r j).last_inp ≡ get_or key0 j 0))
+  × ((k : ℕ) → k < length (seg r i) → (tr (seg r i) k).inp < get_or key0 i 0)
+  × ((frame r i).has_last ≡ false)
+
+pub sfx-final : (r : Builder) (i : ℕ) (key0 : List ℕ) (out : ℕ) → SfxFacts r i key0 out → (j : ℕ) → j ≤ i
+  → ((frame (sfx r i key0 out) j).final ≡ (frame r j).final) × ((frame (sfx r i key0 out) j).final_out ≡ (frame r j).final_out)
+sfx-final r i key0 out F j le =
+  let c : (j < i) ⊎ (j ≡ i) = omega le in
+  elim c [
+    inl l ↦ (ap (λ f. f.final) (F.0 j l), ap (λ f. f.final_out) (F.0 j l))
+  | inr q ↦ subst (λ x. ((frame (sfx r i key0 out) x).final ≡ (frame r x).final)
+        × ((frame (sfx r i key0 out) x).final_out ≡ (frame r x).final_out)) (sym q)
+      (ap (λ f. f.final) F.1, ap (λ f. f.final_out) F.1) ]
+
+pub sfx-top-cons : (r : Builder) (i : ℕ) (key0 : List ℕ) (out p q : ℕ) → SfxHyp r i key0 → SfxFacts r i key0 out
+  → (b : ℕ) (key : List ℕ) (acc : ℕ)
+  → fl (sfx r i key0 out) p i acc (b ∷ key)
+    ≡ cond (eqk (drop i key0) (b ∷ key)) (some (add64 acc (psum (sfx r i key0 out) i (i - i + 1)))) (fl r q i acc (b ∷ key))
+unfolding fl eqk psum
+sfx-top-cons r i key0 out p q H F b key acc =
+  let S : Builder = sfx r i key0 out in
+  let rest : List ℕ = drop (i + 1) key0 in
+  let sg : seg S i ≡ seg r i = F.2 i (omega) in
+  let dc : drop i key0 ≡ get_or key0 i 0 ∷ rest =
+    let si : suc i ≡ i + 1 = omega in drop-eq-get_or-cons key0 i 0 H.1 ∙ ap (λ n. get_or key0 i 0 ∷ drop n key0) si in
+  let lt1 : ltb (i + 1) (length S.frames) ≡ true = grind (F.3, H.1) in
+  let A : ℕ = add64 acc out in
+  let cf : fl S p (i + 1) A key ≡ cond (eqk rest key) (some (add64 A 0)) none =
+    subst (λ n. fl S p n A key ≡ cond (eqk rest key) (some (add64 A 0)) none) F.5
+      (chain-fl S p rest (set r.frames i (sfx_top r i key0 out)) key A F.4) in
+  let i1 : i - i + 1 ≡ 1 = omega in
+  let ps : psum S i (i - i + 1) ≡ out + 0 = ap (λ n. psum S i n) i1 ∙ ap (λ f. f.last_out + 0) F.1 in
+  let pa : add64 A 0 ≡ add64 acc (psum S i (i - i + 1)) = add64-add acc out 0 ∙ ap (add64 acc) (sym ps) in
+  let tn : find (seg r i) (get_or key0 i 0) ≡ none = find-below (seg r i) (get_or key0 i 0) H.3 in
+  bool_cases (eqb (get_or key0 i 0) b)
+    (λ eb.
+      let bk : get_or key0 i 0 ≡ b = grind (eb) in
+      let tn2 : find (seg r i) b ≡ none = subst (λ x. find (seg r i) x ≡ none) bk tn in
+      rw (sg, F.1, dc, eb, lt1, H.4, tn2) (cf ∙ ap (λ x. cond (eqk rest key) (some x) none) pa))
+    (λ eb. rw (sg, F.1, dc, eb, H.4) refl)
+
+-- Adding the rest of a key: that key now reads, with the outputs along the path, and every other key as before.
+pub sfx-fl : (r : Builder) (i : ℕ) (key0 : List ℕ) (out p q : ℕ) → SfxHyp r i key0 → SfxFacts r i key0 out
+  → (key : List ℕ) (j acc : ℕ) → j ≤ i
+  → fl (sfx r i key0 out) p j acc key
+    ≡ cond (eqk (drop j key0) key) (some (add64 acc (psum (sfx r i key0 out) j (i - j + 1)))) (fl r q j acc key)
+unfolding fl eqk psum
+sfx-fl r i key0 out p q H F [] j acc le =
+  let dc : drop j key0 ≡ get_or key0 j 0 ∷ drop (suc j) key0 = drop-eq-get_or-cons key0 j 0 (omega (le, H.1)) in
+  let ff = sfx-final r i key0 out F j le in
+  rw (dc, ff.0, ff.1) refl
+sfx-fl r i key0 out p q H F (b ∷ key) j acc le =
+  let S : Builder = sfx r i key0 out in
+  let c : (j < i) ⊎ (j ≡ i) = omega le in
+  elim c [
+    inl l ↦
+      let fj : frame S j ≡ frame r j = F.0 j l in
+      let h2 = H.2 j l in
+      let sg : seg S j ≡ seg r j = F.2 j (omega l) in
+      let dc : drop j key0 ≡ get_or key0 j 0 ∷ drop (j + 1) key0 =
+        let sj : suc j ≡ j + 1 = omega in drop-eq-get_or-cons key0 j 0 (omega (l, H.1)) ∙ ap (λ n. get_or key0 j 0 ∷ drop n key0) sj in
+      let lt1 : ltb (j + 1) (length S.frames) ≡ true = grind (F.3, H.1, l) in
+      let lt2 : ltb (j + 1) (length r.frames) ≡ true = grind (H.0, l) in
+      let A : ℕ = add64 acc (frame r j).last_out in
+      let P1 : ℕ = psum S (j + 1) (i - (j + 1) + 1) in
+      let ih : fl S p (j + 1) A key ≡ cond (eqk (drop (j + 1) key0) key) (some (add64 A P1)) (fl r q (j + 1) A key) =
+        sfx-fl r i key0 out p q H F key (j + 1) A (omega l) in
+      let jn : i - j + 1 ≡ suc (i - (j + 1) + 1) = omega l in
+      let ps : psum S j (i - j + 1) ≡ (frame r j).last_out + P1 =
+        ap (λ n. psum S j n) jn ∙ ap (λ f. f.last_out + P1) fj in
+      let pa : add64 A P1 ≡ add64 acc (psum S j (i - j + 1)) = add64-add acc (frame r j).last_out P1 ∙ ap (add64 acc) (sym ps) in
+      bool_cases (eqb (get_or key0 j 0) b)
+        (λ eb. rw (sg, fj, h2.0, h2.1, dc, eb, lt1, lt2)
+          (ih ∙ ap (λ x. cond (eqk (drop (j + 1) key0) key) (some x) (fl r q (j + 1) A key)) pa))
+        (λ eb. rw (sg, fj, h2.0, h2.1, dc, eb) refl)
+  | inr e ↦
+      subst (λ x. fl S p x acc (b ∷ key) ≡ cond (eqk (drop x key0) (b ∷ key)) (some (add64 acc (psum S x (i - x + 1))))
+          (fl r q x acc (b ∷ key))) (sym e)
+        (sfx-top-cons r i key0 out p q H F b key acc) ]
+
+pub mids-at : (s : ℕ) (rest : List ℕ) (t : ℕ) → t < length rest
+  → get_or (mids s rest) t (empty_frame false) ≡ mid s (get_or rest t 0)
+unfolding mids
+mids-at s [] t lt = absurd (omega lt)
+mids-at s (b ∷ rest) zero lt = refl
+mids-at s (b ∷ rest) (suc t) lt = mids-at s rest t (omega lt)
+
+pub mids-end : (s : ℕ) (rest : List ℕ) → get_or (mids s rest) (length rest) (empty_frame false) ≡ fin s
+unfolding mids
+mids-end s [] = refl
+mids-end s (b ∷ rest) = mids-end s rest

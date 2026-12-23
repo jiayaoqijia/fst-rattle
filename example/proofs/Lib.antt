@@ -5,13 +5,21 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.example.crate.needs use first_two-returns-goal
+from Rattle.example.crate.needs use first_two-returns-goal, one_key-returns-goal
 from Rattle.fst.specs.Lemmas.Order use increasing
-from Rattle.fst.specs.Building use before
+from Rattle.fst.specs.Lemmas.Joined use map-get
+from Rattle.fst.specs.Lemmas.Keys use eqk-refl, lookup, lookup-snoc
+from Rattle.fst.specs.Lemmas.Map use fill
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Building use Builder, before, finish, insert, new_builder, step
+from Rattle.fst.specs.Reading use get, opened
 from Rattle.fst.specs.Streams use next
-from RattleGenerated.Prelude use List, Bool, true, ℕ, ◌≡◌
+from Rattle.fst.types use Error
+from RattleGenerated.Prelude use Err, List, Bool, Ok, Result, false, true, ℕ, ⊤, ◌<◌, ◌^◌, ◌*◌, ◌≡◌, ◌++◌, ◌∷◌, []
+from native.List use get_elem?, length
+from Prim.Native.Nat use suc, zero
 from std.Option use some
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto)
 
@@ -28,3 +36,42 @@ first_two-returns known a b same =
   let ea : r.0 ≡ a = cc (same) in
   let eb : r2.0 ≡ b = cc (same) in
   subst (λ x. before x b ≡ true) ea (subst (λ y. before r.0 y ≡ true) eb up)
+
+-- The bytes of a key, from what is known of each item of a slice.
+pub items-bytes : (k : List ℕ) → ((index x : ℕ) → get_elem? k index ≡ some x → x < 2 ^ 8) → Bytes k
+items-bytes [] h = tt
+items-bytes (b ∷ k) h = (h 0 b refl, items-bytes k (λ i x e. h (suc i) x e))
+
+-- An insert into a new builder that gave `Ok`: the builder after it.
+pub first-insert : (k : List ℕ) (v : ℕ) (r : Result ⊤ Error) (b : Builder) (o : Result Builder Error)
+  → insert new_builder k v ≡ o → (r, b) ≡ step new_builder o → r ≡ Ok tt → insert new_builder k v ≡ Ok b
+first-insert k v r b (Ok s) q e ok = q ∙ ap Ok (sym (ap (λ p. p.1) e))
+first-insert k v r b (Err x) q e ok = absurd (cc (sym ok ∙ ap (λ p. p.0) e))
+
+-- A result that `is_err` finds no error in.
+pub not-err : (r : Result ⊤ Error) → elim r [ Ok _ ↦ false | Err _ ↦ true ] ≡ false → r ≡ Ok tt
+not-err (Ok u) e = refl
+not-err (Err x) e = absurd (cc e)
+
+pub one_key-returns {𝓁} : one_key-returns-goal {𝓁}
+unfolding fill
+one_key-returns known x same =
+  let k : List ℕ = known.args.key.now in
+  let v : ℕ = known.args.value in
+  let b : Builder = known.borrow-insert.new in
+  let e0 : (known.insert.result, b) ≡ step new_builder (insert new_builder k v) =
+    known.insert.ensures.value ∙ ap (λ s. step s (insert s k v)) known.new-b.ensures.value in
+  let ok : known.insert.result ≡ Ok tt = not-err known.insert.result (sym known.is_err.ensures.value ∙ known.if-is_err.is) in
+  let ins : insert new_builder k v ≡ Ok b = first-insert k v known.insert.result b (insert new_builder k v) refl e0 ok in
+  let fl : fill new_builder ((k, v) ∷ []) ≡ Ok b = rw ins refl in
+  let bk : Bytes k = items-bytes k known.ranges.key-items in
+  let rf = known.into_inner-bytes.range-facts in
+  let fb : known.into_inner-bytes.result ≡ finish b = known.into_inner-bytes.ensures.value in
+  let small : length (finish b) < 2 ^ 64 = omega (rf.0, known.wide_words.address_space, ap length fb) in
+  let m = known.in-Ok.field-0 in
+  let op : opened (finish b) ≡ Ok m = ap opened (sym fb) ∙ sym known.new-m.ensures.value ∙ known.in-Ok.is in
+  let g : get m.bytes m.root k ≡ lookup ((k, v) ∷ []) k =
+    map-get ((k, v) ∷ []) b fl (bk, known.ranges.value, tt) small m op k bk in
+  let l : lookup ((k, v) ∷ []) k ≡ some v = lookup-snoc [] k v k ∙ rw (eqk-refl k) refl in
+  let ex : x ≡ known.get.result = cc (same) in
+  ex ∙ known.get.ensures.value ∙ g ∙ l

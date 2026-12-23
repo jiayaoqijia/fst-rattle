@@ -1,0 +1,201 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about the parts of a node of many transitions: lists of transitions with increasing inputs, the blocks that
+-- `downto` lays out, the sizes, and the index.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use Sizes, Trans, delta, downto, index, pack_size, sizes, tr
+from Rattle.fst.specs.Lemmas.Look use find
+from native.Bool use eqb, leb, ltb
+from native.List use
+    elements, get_or, get_or-set-ne, get_or-set_same, length, length-append, length-replicate, length-set, lengths,
+    replicate, set
+from native.Nat use le-max_left, le-max_right, max-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Transitions with increasing inputs
+
+abbrev pub Increasing : List Trans → Type 0
+Increasing ts =
+  ((k : ℕ) → k < length ts → (tr ts k).inp < 256) ×
+  ((j k : ℕ) → j < k → k < length ts → (tr ts j).inp < (tr ts k).inp)
+
+pub find-some : (ts : List Trans) (b : ℕ) (t : Trans) → find ts b ≡ some t
+  → (k : ℕ) × (k < length ts) × (tr ts k ≡ t) × (t.inp ≡ b)
+find-some [] b t e = absurd (cc e)
+find-some (x ∷ ts) b t e = go (eqb x.inp b) refl (λ e2. find-some ts b t e2)
+  where
+    go : (c : Bool) → eqb x.inp b ≡ c → (find ts b ≡ some t → (k : ℕ) × (k < length ts) × (tr ts k ≡ t) × (t.inp ≡ b))
+      → (k : ℕ) × (k < length (x ∷ ts)) × (tr (x ∷ ts) k ≡ t) × (t.inp ≡ b)
+    go true c ih =
+      let w : some x ≡ some t = sym (rw c refl) ∙ e in
+      let xt : x ≡ t = cc w in
+      (0, omega, xt, subst (λ y. y.inp ≡ b) xt (grind (c)))
+    go false c ih =
+      let r = ih (sym (rw c refl) ∙ e) in
+      (suc r.0, omega r.1, r.2, r.3)
+
+pub find-none : (ts : List Trans) (b : ℕ) → find ts b ≡ none → (k : ℕ) → k < length ts → (tr ts k).inp ≢ b
+find-none [] b e k lt = absurd (omega lt)
+find-none (x ∷ ts) b e zero lt = λ q.
+  let c : eqb x.inp b ≡ true = grind (q) in
+  let z : find (x ∷ ts) b ≡ some x = rw c refl in
+  let w : some x ≡ none = sym z ∙ e in absurd (cc w)
+find-none (x ∷ ts) b e (suc k) lt =
+  let c : eqb x.inp b ≡ false = go (eqb x.inp b) refl in
+  find-none ts b (sym (rw c refl) ∙ e) k (omega lt)
+  where
+    go : (c : Bool) → eqb x.inp b ≡ c → eqb x.inp b ≡ false
+    go true c =
+      let z : find (x ∷ ts) b ≡ some x = rw c refl in
+      let w : some x ≡ none = sym z ∙ e in absurd (cc w)
+    go false c = c
+
+-- In a list of increasing inputs, one transition has a given input.
+pub inc-unique : (ts : List Trans) (j k : ℕ) → Increasing ts → j < length ts → k < length ts
+  → (tr ts j).inp ≡ (tr ts k).inp → j ≡ k
+inc-unique ts j k inc lj lk e =
+  let cases : (j < k) ⊎ (j ≡ k) ⊎ (k < j) = omega in
+  elim cases [
+    inl l ↦ absurd (omega (inc.1 j k l lk, e))
+  | inr (inl q) ↦ q
+  | inr (inr l) ↦ absurd (omega (inc.1 k j l lj, e)) ]
+
+pub inc-ge : (ts : List Trans) (k : ℕ) → Increasing ts → k < length ts → k ≤ (tr ts k).inp
+inc-ge ts zero inc lt = omega
+inc-ge ts (suc k) inc lt = omega (inc-ge ts k inc (omega lt), inc.1 k (suc k) (omega) lt)
+
+pub inc-le : (ts : List Trans) (d k : ℕ) → Increasing ts → k + d + 1 ≡ length ts → (tr ts k).inp + d ≤ 255
+inc-le ts zero k inc e = omega (inc.0 k (omega e))
+inc-le ts (suc d) k inc e = omega (inc-le ts d (suc k) inc (omega e), inc.1 k (suc k) (omega) (omega e))
+
+pub inc-length : (ts : List Trans) → Increasing ts → length ts ≤ 256
+inc-length ts inc = go (length ts) refl
+  where
+    go : (n : ℕ) → length ts ≡ n → length ts ≤ 256
+    go zero e = omega e
+    go (suc n) e = omega (e, inc-ge ts n inc (omega e), inc.0 n (omega e))
+
+-- With 256 transitions, transition `k` has input `k`.
+pub inc-full : (ts : List Trans) (k : ℕ) → Increasing ts → length ts ≡ 256 → k < 256 → (tr ts k).inp ≡ k
+inc-full ts k inc e lt = omega (inc-ge ts k inc (omega (e, lt)), inc-le ts (255 - k) k inc (omega (e, lt)))
+
+pub find-hit : (ts : List Trans) (k : ℕ) → Increasing ts → k < length ts → find ts (tr ts k).inp ≡ some (tr ts k)
+find-hit ts k inc lt = go (find ts (tr ts k).inp) refl
+  where
+    go : (o : Option Trans) → find ts (tr ts k).inp ≡ o → find ts (tr ts k).inp ≡ some (tr ts k)
+    go none e = absurd (find-none ts (tr ts k).inp e k lt refl)
+    go (some t) e =
+      let r = find-some ts (tr ts k).inp t e in
+      let q : r.0 ≡ k = inc-unique ts r.0 k inc r.1 lt (ap (λ y. y.inp) r.2 ∙ r.3) in
+      e ∙ ap some (sym r.2 ∙ ap (tr ts) q)
+
+-- ---- Blocks
+
+pub downto-length : (f : ℕ → List ℕ) (w lo d : ℕ) → ((k : ℕ) → length (f k) ≡ w) → length (downto f lo d) ≡ d * w
+unfolding downto
+downto-length f w lo zero lw = omega
+downto-length f w lo (suc d) lw =
+  length-append (downto f (suc lo) d) (f lo) ∙ omega (downto-length f w (suc lo) d lw, lw lo)
+
+pub downto-split : (f : ℕ → List ℕ) (lo d1 d2 : ℕ) → downto f lo (d1 + d2) ≡ downto f (lo + d2) d1 ++ downto f lo d2
+unfolding downto
+downto-split f lo d1 zero =
+  let e1 : d1 + 0 ≡ d1 = omega in
+  let e2 : lo ≡ lo + 0 = omega in
+  ap (downto f lo) e1 ∙ ap (λ x. downto f x d1) e2 ∙ sym (append-nil (downto f (lo + 0) d1))
+downto-split f lo d1 (suc d2) =
+  let e : d1 + suc d2 ≡ suc (d1 + d2) = omega in
+  let e2 : suc lo + d2 ≡ lo + suc d2 = omega in
+  ap (downto f lo) e ∙ ap (λ x. x ++ f lo) (downto-split f (suc lo) d1 d2)
+    ∙ append_assoc (downto f (suc lo + d2) d1) (downto f (suc lo) d2) (f lo)
+    ∙ ap (λ x. downto f x d1 ++ (downto f (suc lo) d2 ++ f lo)) e2
+
+-- Block `k` of `n`, with the higher ones before it and the lower ones after.
+pub downto-at : (f : ℕ → List ℕ) (k n : ℕ) → k < n
+  → downto f 0 n ≡ downto f (suc k) (n - suc k) ++ (f k ++ downto f 0 k)
+unfolding downto
+downto-at f k n lt =
+  let e : n ≡ (n - suc k) + suc k = omega lt in
+  let s1 = downto-split f 0 (n - suc k) (suc k) in
+  let k0 : 0 + k ≡ k = omega in
+  let s2 : downto f 0 (1 + k) ≡ downto f k 1 ++ downto f 0 k =
+    downto-split f 0 1 k ∙ ap (λ x. downto f x 1 ++ downto f 0 k) k0 in
+  let k1 : suc k ≡ 1 + k = omega in
+  let e3 : downto f 0 (suc k) ≡ f k ++ downto f 0 k = ap (downto f 0) k1 ∙ s2 in
+  let k2 : 0 + suc k ≡ suc k = omega in
+  ap (downto f 0) e ∙ s1 ∙ ap (λ x. downto f (0 + suc k) (n - suc k) ++ x) e3
+    ∙ ap (λ x. downto f x (n - suc k) ++ (f k ++ downto f 0 k)) k2
+
+-- ---- Sizes
+
+pub sizes-bounds : (start fo : ℕ) (ts : List Trans) (m : ℕ) →
+  let s : Sizes = sizes start fo ts m in
+  (s.ts ≤ 8) × (pack_size fo ≤ s.os) × (s.os ≤ 8) ×
+  ((k : ℕ) → k < m → (pack_size (delta start (tr ts k).addr) ≤ s.ts) × (pack_size (tr ts k).out ≤ s.os)) ×
+  (s.any ≡ false → (fo ≡ 0) × ((k : ℕ) → k < m → (tr ts k).out ≡ 0)) × (1 ≤ m → 1 ≤ s.ts)
+unfolding sizes
+sizes-bounds start fo ts zero =
+  (omega, omega, grind, λ k lt. absurd (omega lt), λ e. (grind (e), λ k lt. absurd (omega lt)), λ l. absurd (omega l))
+sizes-bounds start fo ts (suc m) =
+  let r = sizes-bounds start fo ts m in
+  let s : Sizes = sizes start fo ts m in
+  let pd : ℕ = pack_size (delta start (tr ts m).addr) in
+  let po : ℕ = pack_size (tr ts m).out in
+  let lp1 : pd ≤ 8 = grind in
+  let lp2 : po ≤ 8 = grind in
+  let lp3 : 1 ≤ pd = grind in
+  let m1 = le-max_left s.ts pd in
+  let m2 = le-max_right s.ts pd in
+  let m3 = le-max_left s.os po in
+  let m4 = le-max_right s.os po in
+  ( max-le r.0 lp1, omega (r.1, m3), max-le r.2 lp2,
+    λ k lt.
+      let cases : (k < m) ⊎ (k ≡ m) = omega lt in
+      elim cases [
+        inl l ↦ let q = r.3 k l in (omega (q.0, m1), omega (q.1, m3))
+      | inr q ↦ (subst (λ x. pack_size (delta start (tr ts x).addr) ≤ max s.ts pd) (sym q) m2,
+                 subst (λ x. pack_size (tr ts x).out ≤ max s.os po) (sym q) m4) ],
+    λ e.
+      let sa : s.any ≡ false = grind_qf (e) in
+      let o0 : (tr ts m).out ≡ 0 = grind (e, sa) in
+      let q = r.4 sa in
+      (q.0, λ k lt.
+        let cases : (k < m) ⊎ (k ≡ m) = omega lt in
+        elim cases [ inl l ↦ q.1 k l | inr qq ↦ subst (λ x. (tr ts x).out ≡ 0) (sym qq) o0 ]),
+    λ l. omega (m2, lp3) )
+
+-- ---- The index
+
+pub index-length : (ts : List Trans) (m : ℕ) → length (index ts m) ≡ 256
+unfolding index
+index-length ts zero = length-replicate 256 255
+index-length ts (suc m) = length-set (index ts m) (tr ts m).inp (m % 256) ∙ index-length ts m
+
+pub index-miss : (ts : List Trans) (b m : ℕ) → b < 256 → ((k : ℕ) → k < m → (tr ts k).inp ≢ b)
+  → get_or (index ts m) b 0 ≡ 255
+unfolding index
+index-miss ts b zero lt nh = grind (elements)
+index-miss ts b (suc m) lt nh =
+  get_or-set-ne (index ts m) (tr ts m).inp b (m % 256) 0 (nh m (omega))
+    ∙ index-miss ts b m lt (λ k l. nh k (omega l))
+
+pub index-hit : (ts : List Trans) (k m : ℕ) → Increasing ts → k < m → m ≤ length ts
+  → get_or (index ts m) (tr ts k).inp 0 ≡ k % 256
+unfolding index
+index-hit ts k zero inc lt le = absurd (omega lt)
+index-hit ts k (suc m) inc lt le =
+  let cases : (k < m) ⊎ (k ≡ m) = omega lt in
+  elim cases [
+    inl l ↦
+      let ne : (tr ts m).inp ≢ (tr ts k).inp = λ q. absurd (omega (inc.1 k m l (omega le), q)) in
+      get_or-set-ne (index ts m) (tr ts m).inp (tr ts k).inp (m % 256) 0 ne ∙ index-hit ts k m inc l (omega le)
+  | inr q ↦
+      let b256 : (tr ts m).inp < length (index ts m) = omega (inc.0 m (omega le), index-length ts m) in
+      subst (λ x. get_or (set (index ts m) (tr ts m).inp (m % 256)) (tr ts x).inp 0 ≡ x % 256) (sym q)
+        (get_or-set_same (index ts m) (tr ts m).inp (m % 256) 0 b256) ]

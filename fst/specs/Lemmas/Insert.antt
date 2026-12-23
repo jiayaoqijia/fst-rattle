@@ -1,0 +1,151 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One key that goes in after the last one: afterwards it reads with its value, and every other key as before.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use
+    Builder, Frame, Trans, add_suffix, common_prefix, compile_from, empty_frame, frame, frame_end, freeze_from,
+    insert_output, prefix_goes, prefix_of, tr
+from Rattle.fst.specs.Lemmas.Compile use Addr, Ext
+from Rattle.fst.specs.Lemmas.Frames use Starts, fl, seg
+from Rattle.fst.specs.Lemmas.Freezing use CfOut, cf-ok, ext-refl, ext-trans
+from Rattle.fst.specs.Lemmas.Grow use sfx-end-high, sfx-high, sfx-wf
+from Rattle.fst.specs.Lemmas.Keys use add64-zero, eqk, fl-rec
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from Rattle.fst.specs.Lemmas.Popping use Wf
+from Rattle.fst.specs.Lemmas.Prefix use CpOut, Shape, TopNo, cp-ok, psum-congr, psum-snoc
+from Rattle.fst.specs.Lemmas.Shift use seg-length
+from Rattle.fst.specs.Lemmas.Stable use Bytes
+from Rattle.fst.specs.Lemmas.Suffix use SfxFacts, SfxHyp, psum, sfx, sfx-facts, sfx-fl, sfx-is, sfx_top
+from Rattle.fst.specs.Reading use add64
+from native.Bool use eqb, leb, ltb
+from native.List use drop, elements, get_or, length, lengths, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub TopEmpty : Builder → Type 0
+TopEmpty st = (frame st (length st.frames - 1)).start ≡ length st.trans
+
+-- The frames stand for the path to `last`.
+abbrev pub Path : Builder → List ℕ → Type 0
+Path st last = (length st.frames ≡ length last + 1) × ((j : ℕ) → j < length last → (frame st j).last_inp ≡ get_or last j 0)
+
+-- `key` is no prefix of `last`, and at the first byte where they differ, its byte is the larger.
+abbrev pub After : List ℕ → List ℕ → Type 0
+After key last =
+  (((length key ≤ length last) × ((j : ℕ) → j < length key → get_or key j 0 ≡ get_or last j 0)) → ⊥)
+  × ((i : ℕ) → ((j : ℕ) → j < i → get_or key j 0 ≡ get_or last j 0) → i < length key → i < length last
+      → get_or key i 0 ≢ get_or last i 0 → get_or last i 0 < get_or key i 0)
+
+abbrev pub IoOut : Builder → List ℕ → ℕ → Builder → Type 0
+IoOut st key v S =
+  Wf S × TopNo S × TopEmpty S × Path S key
+  × ((k : List ℕ) → Bytes k → fl S 1 0 0 k ≡ cond (eqk key k) (some v) (fl st 1 0 0 k))
+  × Ext st S × (S.has_last ≡ st.has_last) × (S.last ≡ st.last)
+
+pub psum-zero : (st : Builder) (j : ℕ) → psum st j 0 ≡ 0
+unfolding psum
+psum-zero st j = refl
+
+pub io-ok : (st : Builder) (last0 key : List ℕ) (v : ℕ) → Wf st → TopNo st → TopEmpty st → Path st last0
+  → Bytes key → 0 < length key → v < 2 ^ 64 → After key last0
+  → length (insert_output st key v).bytes < 2 ^ 64
+  → IoOut st key v (insert_output st key v)
+io-ok st last0 key v wf tn te pa bk nz vb af small =
+  let L : ℕ = length st.frames in
+  let r : Builder × ℕ × ℕ = common_prefix (length key) st key 0 v in
+  let C : CpOut st key 0 v 1 (length key) r = cp-ok (length key) st key 0 v 1 wf tn (omega pa.0) in
+  let i : ℕ = r.1 in
+  let SH : Shape st r.0 = C.1 in
+  let eqpath : (j : ℕ) → j < i → get_or key j 0 ≡ get_or last0 j 0 = λ j l.
+    sym (C.6 j (omega) l).1 ∙ pa.1 j (omega (l, C.4, pa.0)) in
+  let lk : i < length key =
+    let c : (i < length key) ⊎ (i ≡ length key) = omega C.5 in
+    elim c [ inl l ↦ l | inr q ↦ absurd (af.0 (omega (q, C.4, pa.0), λ j l. eqpath j (omega (l, q)))) ] in
+  let e0 : eqb (length key) 0 ≡ false = grind (nz) in
+  let e1 : eqb i (length key) ≡ false = grind (lk) in
+  let g : prefix_goes r.0 key i ≡ false = elim C.7 [ inl q ↦ absurd (omega (q, lk)) | inr q ↦ q ] in
+  let hx : (X : ℕ) → X ≡ get_or key i 0
+      → (((k : ℕ) → k < length (seg r.0 i) → (tr (seg r.0 i) k).inp < X)
+        × ((frame r.0 i).has_last ≡ true → (frame r.0 i).last_inp < X)) = λ X ex.
+    let hs : (frame r.0 i).has_last ≡ (frame st i).has_last = (SH.1 i).2 in
+    let is : (frame r.0 i).last_inp ≡ (frame st i).last_inp = (SH.1 i).3 in
+    let lr : i < length r.0.frames = omega (C.4, SH.0) in
+    let c : (i < length last0) ⊎ (i ≡ length last0) = omega (C.4, pa.0) in
+    elim c [
+      inl lA ↦
+        let hr : (frame r.0 i).has_last ≡ true = hs ∙ wf.5 i (omega (lA, pa.0)) in
+        let lt1 : ltb i (length key) ≡ true = grind (lk) in
+        let ne : eqb (frame r.0 i).last_inp (get_or key i 0) ≡ false = grind_qf (g, hr, lt1) in
+        let li : (frame r.0 i).last_inp ≡ get_or last0 i 0 = is ∙ pa.1 i lA in
+        let ne2 : get_or key i 0 ≢ get_or last0 i 0 = λ q.
+          let t : eqb (frame r.0 i).last_inp (get_or key i 0) ≡ true = grind (li, q) in absurd (cc (sym ne ∙ t)) in
+        let gt : get_or last0 i 0 < get_or key i 0 = af.1 i eqpath lk lA ne2 in
+        let w = C.0.3 i lr hr in
+        ( (λ k l. omega (w.0 k l, li, gt, ex)), (λ h. omega (li, gt, ex)) )
+    | inr q ↦
+        let iq : i ≡ L - 1 = omega (q, pa.0) in
+        let hf : (frame r.0 i).has_last ≡ false = hs ∙ ap (λ x. (frame st x).has_last) iq ∙ tn in
+        let s0 : (frame r.0 i).start ≡ length r.0.trans = (SH.1 i).0 ∙ ap (λ x. (frame st x).start) iq ∙ te ∙ sym SH.2 in
+        let fe : frame_end r.0 i ≡ length r.0.trans = grind_qf (q, pa.0, SH.0, C.4) in
+        let sr = C.0.1 i lr in
+        let z : length (seg r.0 i) ≡ 0 = seg-length r.0 i sr.0 sr.1 ∙ omega (fe, s0) in
+        ( (λ k l. absurd (omega (l, z))), (λ h. absurd (cc (sym h ∙ hf))) ) ] in
+  let r0 : Builder = record r.0 { len = (r.0.len + 1) % 2 ^ 64 } in
+  let R1 : Builder = compile_from (length r0.frames) r0 i 1 in
+  let out : ℕ = r.2 in
+  let S : Builder = sfx R1 i key out in
+  let lr : i < length r0.frames = omega (C.4, SH.0) in
+  let E0 : insert_output st key v ≡ add_suffix R1 (drop i key) out = rw (e0, e1) refl in
+  let ab : (add_suffix R1 (drop i key) out).bytes ≡ R1.bytes =
+    bool_cases (eqb (length (drop i key)) 0) (λ e. rw e refl) (λ e. rw e refl) in
+  let small1 : length R1.bytes < 2 ^ 64 = subst (λ b. length b < 2 ^ 64) (ap (λ x. x.bytes) E0 ∙ ab) small in
+  let tn0 : TopNo r0 = ap (λ x. (frame r.0 (x - 1)).has_last) SH.0 ∙ (SH.1 (L - 1)).2 ∙ tn in
+  let CF : CfOut r0 i 1 R1 = cf-ok (length r0.frames) r0 i 1 C.0 lr (omega) (λ h. absurd (cc (sym h ∙ tn0))) (λ h. refl) small1 in
+  let X : ℕ = get_or key i 0 in
+  let HX = hx X refl in
+  let H : SfxHyp R1 i key =
+    ( CF.2, lk
+    , (λ j l. let fj : frame R1 j ≡ frame r.0 j = CF.3 j l in
+        let t = C.6 j (omega) l in
+        (ap (λ f. f.has_last) fj ∙ (SH.1 j).2 ∙ t.0, ap (λ f. f.last_inp) fj ∙ (SH.1 j).3 ∙ t.1))
+    , CF.9 X HX.0 HX.1, CF.8 ) in
+  let F : SfxFacts R1 i key out = sfx-facts R1 i key out CF.2 lk in
+  let E : insert_output st key v ≡ S = E0 ∙ sfx-is R1 i key out CF.2 lk in
+  let ob : out < 2 ^ 64 = omega (C.8, psum-zero st 0, vb) in
+  let L2 : length S.frames ≡ length key + 1 = F.3 in
+  let hi = sfx-high R1 i key out H F (length key) lk (omega L2) in
+  let ti : length S.frames - 1 ≡ length key = omega L2 in
+  let tnS : TopNo S = ap (λ x. (frame S x).has_last) ti
+    ∙ elim hi [ inl p ↦ absurd (omega (p.1, L2)) | inr p ↦ ap (λ f. f.has_last) p.0 ] in
+  let teS : TopEmpty S = ap (λ x. (frame S x).start) ti ∙ (sfx-end-high R1 i key out F (length key) lk (omega L2)).0 in
+  let paS : Path S key = (L2, λ j l.
+    let c : (j < i) ⊎ ((j ≡ i) ⊎ (i < j)) = omega in
+    elim c [
+      inl lj ↦ ap (λ f. f.last_inp) (F.0 j lj) ∙ ap (λ f. f.last_inp) (CF.3 j lj) ∙ (SH.1 j).3 ∙ (C.6 j (omega) lj).1
+    | inr c2 ↦ elim c2 [
+        inl q ↦ subst (λ x. (frame S x).last_inp ≡ get_or key x 0) (sym q) (ap (λ f. f.last_inp) F.1)
+      | inr lj ↦ elim (sfx-high R1 i key out H F j lj (omega (l, L2))) [
+          inl p ↦ ap (λ f. f.last_inp) p.0
+        | inr p ↦ absurd (omega (p.1, L2, l)) ] ] ]) in
+  let means : (k : List ℕ) → Bytes k → fl S 1 0 0 k ≡ cond (eqk key k) (some v) (fl st 1 0 0 k) = λ k bk2.
+    let sf = sfx-fl R1 i key out 1 1 H F k 0 0 (omega) in
+    let z1 : i - 0 + 1 ≡ suc i = omega in
+    let z2 : 0 + i ≡ i = omega in
+    let pc : psum S 0 i ≡ psum r.0 0 i = psum-congr S r.0 0 i (λ t l1 l2. ap (λ f. f.last_out) (F.0 t (omega l2) ∙ CF.3 t (omega l2))) in
+    let pl : (frame S (0 + i)).last_out ≡ out = ap (λ x. (frame S x).last_out) z2 ∙ ap (λ f. f.last_out) F.1 in
+    let pv : psum S 0 (i - 0 + 1) ≡ v =
+      ap (psum S 0) z1 ∙ psum-snoc S 0 i ∙ omega (pc, pl, C.8, psum-zero st 0) in
+    let av : add64 0 (psum S 0 (i - 0 + 1)) ≡ v = ap (add64 0) pv ∙ add64-zero v vb in
+    let fr : fl R1 1 0 0 k ≡ fl st 1 0 0 k =
+      CF.13 k 0 0 1 (omega) bk2 ∙ fl-rec r.0 r.0.has_last r.0.last ((r.0.len + 1) % 2 ^ 64) 1 0 0 k ∙ C.9 k 0 0 (omega) bk2 in
+    sf ∙ ap (λ x. cond (eqk key k) (some x) (fl R1 1 0 0 k)) av ∙ ap (λ y. cond (eqk key k) (some v) y) fr in
+  let ext : Ext st S =
+    ext-trans st r0 S (ext-refl st r0 (ap (λ x. x.bytes) C.2)) (ext-trans r0 R1 S CF.1 (ext-refl R1 S refl)) in
+  subst (λ x. IoOut st key v x) (sym E)
+    ( sfx-wf R1 i key out CF.0 H F bk ob, tnS, teS, paS, means, ext
+    , CF.10 ∙ ap (λ x. x.has_last) C.2, CF.11 ∙ ap (λ x. x.last) C.2 )

@@ -1,0 +1,74 @@
+-- Copyright 2026 The fst-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A key that the builder takes comes after the last key: it is no prefix of it, and at the first byte where they
+-- differ its byte is the larger.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.fst.specs.Building use before, before_at, same_bytes, same_upto
+from Rattle.fst.specs.Lemmas.Insert use After
+from Rattle.fst.specs.Lemmas.Many use bool_cases
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub same_upto-true : (xs ys : List ℕ) (n : ℕ) → ((j : ℕ) → j < n → get_or xs j 0 ≡ get_or ys j 0) → same_upto xs ys n ≡ true
+unfolding same_upto
+same_upto-true xs ys zero e = refl
+same_upto-true xs ys (suc n) e =
+  let a : same_upto xs ys n ≡ true = same_upto-true xs ys n (λ j l. e j (omega l)) in
+  let b : eqb (get_or xs n 0) (get_or ys n 0) ≡ true = grind (e n (omega)) in
+  rw (a, b) refl
+
+-- Along a common prefix that runs out first, `before_at` compares the lengths.
+pub before_at-prefix : (xs ys : List ℕ) (k fuel : ℕ) → k + fuel ≡ length xs → length xs ≤ length ys
+  → ((j : ℕ) → k ≤ j → j < length xs → get_or xs j 0 ≡ get_or ys j 0)
+  → before_at xs ys k fuel ≡ ltb (length xs) (length ys)
+unfolding before_at
+before_at-prefix xs ys k zero e le same = refl
+before_at-prefix xs ys k (suc fuel) e le same =
+  let a : (ltb k (length xs) && ltb k (length ys)) ≡ true = grind (e, le) in
+  let b : eqb (get_or xs k 0) (get_or ys k 0) ≡ true = grind (same k (omega) (omega e)) in
+  rw (a, b) (before_at-prefix xs ys (suc k) fuel (omega e) le (λ j l1 l2. same j (omega l1) l2))
+
+-- At the first byte where they differ, `before_at` compares those bytes.
+pub before_at-differ : (xs ys : List ℕ) (k fuel i : ℕ) → k ≤ i → i < k + fuel → i < length xs → i < length ys
+  → ((j : ℕ) → k ≤ j → j < i → get_or xs j 0 ≡ get_or ys j 0) → get_or xs i 0 ≢ get_or ys i 0
+  → before_at xs ys k fuel ≡ ltb (get_or xs i 0) (get_or ys i 0)
+unfolding before_at
+before_at-differ xs ys k zero i l1 l2 lx ly same ne = absurd (omega (l1, l2))
+before_at-differ xs ys k (suc fuel) i l1 l2 lx ly same ne =
+  let a : (ltb k (length xs) && ltb k (length ys)) ≡ true = grind (l1, lx, ly) in
+  let c : (k < i) ⊎ (k ≡ i) = omega l1 in
+  elim c [
+    inl l ↦
+      let b : eqb (get_or xs k 0) (get_or ys k 0) ≡ true = grind (same k (omega) l) in
+      rw (a, b) (before_at-differ xs ys (suc k) fuel i (omega l) (omega l2) lx ly (λ j m1 m2. same j (omega m1) m2) ne)
+  | inr q ↦
+      let b : eqb (get_or xs k 0) (get_or ys k 0) ≡ false =
+        subst (λ x. eqb (get_or xs x 0) (get_or ys x 0) ≡ false) (sym q) (grind (ne)) in
+      rw (a, b) (ap (λ x. ltb (get_or xs x 0) (get_or ys x 0)) q) ]
+
+-- A key that is not the last one and does not come before it comes after it.
+pub after-of : (key last : List ℕ) → same_bytes key last ≡ false → before key last ≡ false → After key last
+after-of key last ns nb =
+  ( (λ p.
+      let c : (length key ≡ length last) ⊎ (length key < length last) = omega p.0 in
+      elim c [
+        inl q ↦
+          let su : same_upto key last (length key) ≡ true = same_upto-true key last (length key) p.1 in
+          let t : same_bytes key last ≡ true = grind_qf (q, su) in
+          absurd (cc (sym ns ∙ t))
+      | inr l ↦
+          let t : before key last ≡ true =
+            before_at-prefix key last 0 (length key) (omega) p.0 (λ j l1 l2. p.1 j l2) ∙ grind (l) in
+          absurd (cc (sym nb ∙ t)) ])
+  , λ i same lk ll ne.
+      let t : before key last ≡ ltb (get_or key i 0) (get_or last i 0) =
+        before_at-differ key last 0 (length key) i (omega) (omega lk) lk ll (λ j l1 l2. same j l2) ne in
+      let f : ltb (get_or key i 0) (get_or last i 0) ≡ false = sym t ∙ nb in
+      let g : get_or last i 0 ≤ get_or key i 0 = grind (f) in
+      omega (g, ne) )
